@@ -4,7 +4,7 @@ import { AccountLedger, MerkleTree, BatchExecutionResult } from "../sequencer/ma
 export const DEFAULT_DIANA_RPC = "https://evm-testnet.qore.host";
 export const DEFAULT_SETTLER_ADDRESS = "0xc6dcb4577c1b36b78721f9ac656df684f89a6e44";
 export const DEFAULT_DIANA_CHAIN_ID = 9800;
-export const DEFAULT_START_BLOCK = 10438000;
+export const DEFAULT_START_BLOCK = 10323295;
 export const DEFAULT_CHUNK_SIZE = 5000;
 
 export interface WatchtowerConfig {
