@@ -19,7 +19,8 @@
     "audit:cbom": "ts-node scripts/generate-cbom.ts",
     "mcp:server": "ts-node mcp/oreveil-server.ts",
     "watchtower": "ts-node watchtower/watcher.ts",
-    "test:fuzz": "hardhat test test/unit/FuzzChaosEngine.test.ts"
+    "test:fuzz": "hardhat test test/unit/FuzzChaosEngine.test.ts",
+    "stress:deposit": "ts-node scripts/stress-deposit.ts"
   },
   "keywords": [
     "qorechain",
