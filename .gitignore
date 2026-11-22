@@ -7,7 +7,6 @@ dist/
 coverage/
 coverage.json
 *.log
-.env
 deployments/*key*
 
 # Internal Project Memory & Tracking Docs
@@ -23,3 +22,4 @@ TASK-*.md
 
 # Local personal assets
 profile-assets/
+config.bat

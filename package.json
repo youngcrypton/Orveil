@@ -6,7 +6,7 @@
   "main": "index.js",
   "scripts": {
     "compile": "hardhat compile",
-    "build": "hardhat compile",
+    "build": "node init && hardhat compile",
     "test": "hardhat test",
     "test:diana": "hardhat test --network diana",
     "demo": "ts-node scripts/live-demo-run.ts",
@@ -21,7 +21,8 @@
     "watchtower": "ts-node watchtower/watcher.ts",
     "test:fuzz": "hardhat test test/unit/FuzzChaosEngine.test.ts",
     "stress:deposit": "ts-node scripts/stress-deposit.ts",
-    "stress:batch3": "ts-node scripts/stress-batch3.ts"
+    "stress:batch3": "ts-node scripts/stress-batch3.ts",
+    "stress:withdraw": "ts-node scripts/stress-withdrawal.ts"
   },
   "keywords": [
     "qorechain",
@@ -50,10 +51,12 @@
     "@qorechain/asset-kit": "^0.1.0",
     "@qorechain/evm": "^0.8.0",
     "@qorechain/pqc": "^0.2.3",
-    "@qorechain/qoresign": "^0.2.0",
     "@qorechain/qoreseal": "^0.1.0",
+    "@qorechain/qoresign": "^0.2.0",
     "@qorechain/rdk": "^0.9.0",
     "@qorechain/sdk": "^0.14.0",
-    "ethers": "^6.13.5"
+    "dotenv": "^8.2.0",
+    "ethers": "^6.13.5",
+    "node-fetch": "^3.3.2"
   }
 }
