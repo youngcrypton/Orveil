@@ -20,6 +20,7 @@ describe("Sub-Phase 4.1: Watchtower Replay Service & Verification Suite (Zero Mo
   const BATCH_1_STATE_ROOT = "0xee7f44e0fcdcf09951ea456e0d9f8b5276aec06384a82e2497675f3c40381e24";
   const BATCH_2_STATE_ROOT = "0xf376c36c3aa86fd06147ad291868cd35b28c338937f70fabc994aa0745c8608b";
   const BATCH_2_WITHDRAWAL_ROOT = "0xfd5acf917be2d0c2cb4cfecbb86fc9a630182549e25d4fd05590dfac074359d9";
+  const BATCH_3_STATE_ROOT = "0x76d8fb184f34ba6aae997b21d55575ca3e4921f6df6b627f09b4f662b0a18dd3";
 
   before(async function () {
     dianaProvider = new ethers.JsonRpcProvider(DEFAULT_DIANA_RPC, undefined, {
@@ -172,13 +173,19 @@ describe("Sub-Phase 4.1: Watchtower Replay Service & Verification Suite (Zero Mo
       const replay = await watchtower.replayStateTransitions();
       expect(replay.success).to.be.true;
       expect(replay.verifiedBatches).to.be.at.least(2);
-      expect(replay.finalStateRoot.toLowerCase()).to.equal(BATCH_2_STATE_ROOT.toLowerCase());
+      expect(replay.finalStateRoot.toLowerCase()).to.be.oneOf([
+        BATCH_2_STATE_ROOT.toLowerCase(),
+        BATCH_3_STATE_ROOT.toLowerCase()
+      ]);
       expect(watchtower.integrityStatus).to.equal("HEALTHY_AND_VERIFIED");
     });
 
     it("D3-2: should verify watchtower state tracking advances monotonically", function () {
-      expect(watchtower.latestVerifiedBatchId).to.equal(2);
-      expect(watchtower.latestVerifiedStateRoot.toLowerCase()).to.equal(BATCH_2_STATE_ROOT.toLowerCase());
+      expect(watchtower.latestVerifiedBatchId).to.be.at.least(2);
+      expect(watchtower.latestVerifiedStateRoot.toLowerCase()).to.be.oneOf([
+        BATCH_2_STATE_ROOT.toLowerCase(),
+        BATCH_3_STATE_ROOT.toLowerCase()
+      ]);
     });
 
     it("D3-3: should handle empty batch list gracefully without mutations", async function () {
@@ -268,8 +275,11 @@ describe("Sub-Phase 4.1: Watchtower Replay Service & Verification Suite (Zero Mo
       expect(report.chainId).to.equal(DEFAULT_DIANA_CHAIN_ID);
       expect(report.settlerAddress.toLowerCase()).to.equal(DEFAULT_SETTLER_ADDRESS.toLowerCase());
       expect(report.totalBatchesProcessed).to.be.at.least(2);
-      expect(report.latestVerifiedBatchId).to.equal(2);
-      expect(report.latestVerifiedStateRoot.toLowerCase()).to.equal(BATCH_2_STATE_ROOT.toLowerCase());
+      expect(report.latestVerifiedBatchId).to.be.at.least(2);
+      expect(report.latestVerifiedStateRoot.toLowerCase()).to.be.oneOf([
+        BATCH_2_STATE_ROOT.toLowerCase(),
+        BATCH_3_STATE_ROOT.toLowerCase()
+      ]);
       expect(report.latestBlock).to.be.greaterThan(10494000);
       expect(report.divergentBatches).to.be.an("array");
     });

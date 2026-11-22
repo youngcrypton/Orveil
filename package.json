@@ -20,7 +20,8 @@
     "mcp:server": "ts-node mcp/oreveil-server.ts",
     "watchtower": "ts-node watchtower/watcher.ts",
     "test:fuzz": "hardhat test test/unit/FuzzChaosEngine.test.ts",
-    "stress:deposit": "ts-node scripts/stress-deposit.ts"
+    "stress:deposit": "ts-node scripts/stress-deposit.ts",
+    "stress:batch3": "ts-node scripts/stress-batch3.ts"
   },
   "keywords": [
     "qorechain",
