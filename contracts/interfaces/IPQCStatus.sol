@@ -11,11 +11,20 @@ interface IPQCStatus {
     /**
      * @notice Inspects the post-quantum key registration status of an address.
      * @param target Address to query on QoreChain.
-     * @return hasKey True if the address has registered a valid post-quantum public key.
-     * @return algorithm Numeric identifier of the registered PQC algorithm (1 = ML-DSA-87).
-     * @return keyHash 32-byte cryptographic hash of the registered post-quantum public key.
+     * @return registered True if the address has registered a valid post-quantum public key.
+     * @return algorithmId Numeric identifier of the registered PQC algorithm (1 = ML-DSA-87).
+     * @return pubkey The full post-quantum public key (2,592 bytes for ML-DSA-87).
+     * @return possessionProven True if cryptographic proof-of-possession was verified by consensus.
      */
-    function pqcStatus(
+    function pqcKeyStatus(
         address target
-    ) external view returns (bool hasKey, uint8 algorithm, bytes32 keyHash);
+    )
+        external
+        view
+        returns (
+            bool registered,
+            uint8 algorithmId,
+            bytes memory pubkey,
+            bool possessionProven
+        );
 }
