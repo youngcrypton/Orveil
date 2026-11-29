@@ -1,6 +1,8 @@
 # OreVeil Formal Threat Model & Cryptographic Security Architecture
 
-This document provides a formal security analysis, mathematical proof suite, and attack-vector mitigation matrix for the **OreVeil Post-Quantum Frequent Batch Auction (FBA) Rollup**. All mechanisms described herein are implemented in [`contracts/OreVeilSettler.sol`](contracts/OreVeilSettler.sol), [`sequencer/`](sequencer/), [`watchtower/`](watchtower/), and verified on **QoreChain Diana Testnet** (`chainId: 9800`).
+This document provides a formal security analysis, mathematical proof suite, and attack-vector mitigation matrix for the **OreVeil Post-Quantum Frequent Batch Auction (FBA) Rollup** under the approved V2 Architecture Decision Record (**On-Chain Optimistic Fraud Protection + Custom EVM Calldata DA + Single 10 QOR Sequencer Bond**).
+
+> **Implementation Status Note:** Legacy V1 (`0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44`) remains archived in `deployments/diana.json`. **OreVeil V2 (`0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0`) is now deployed, configured (`challengeWindow = 600s`, `livenessTimeout = 3600s`, `trustedFeeVault = 0x7DE7d6CC73002f44A76334392555C9A4dDc0B561`), and sequencer-registered (`10.0 QOR` bond, `0x...0a02` ML-DSA-87 parity) on QoreChain Diana Testnet (`deployments/diana-v2.json`).** Live V2 batch settlements, withdrawals, and automated Watchtower challenge broadcasting remain pending separate operational rollout.
 
 ---
 
@@ -63,12 +65,12 @@ Even under complete recovery of the deployer's ECDSA private key $d$, the advers
        bytes32 prevStateRoot,
        bytes32 newStateRoot,
        bytes32 withdrawalRoot,
-       bytes32 dataHash,
+       bytes calldata daPayload,
        bytes calldata signature
    ) external;
    ```
-2. While anyone can submit an EVM transaction calling `settleBatch(...)`, execution requires a valid digital signature over the domain-separated commitment digest:
-   $$\text{Digest} = \text{keccak256}(\text{block.chainid} \parallel \text{batchId} \parallel \text{prevStateRoot} \parallel \text{newStateRoot} \parallel \text{withdrawalRoot} \parallel \text{dataHash})$$
+2. `settleBatch(...)` enforces `sequencerStatus == ACTIVE`, `msg.sender == sequencerAddress`, sequential challenge-window finalization, `feeVault == trustedFeeVault`, `depositCutoffBlockNumber < block.number`, `postAccountCount <= MAX_CHALLENGEABLE_ACCOUNTS (256)`, computes `dataHash = keccak256(daPayload)` on-chain, and requires a valid ML-DSA-87 signature over the domain-separated V2 commitment digest:
+   $$\text{Digest} = \text{keccak256}(\text{"OREVEIL\_FBA\_BATCH\_V2"} \parallel uint8(2) \parallel \text{block.chainid} \parallel \text{address(this)} \parallel \text{batchId} \parallel \text{prevStateRoot} \parallel \text{newStateRoot} \parallel \text{withdrawalRoot} \parallel \text{dataHash} \parallel \text{feeVault} \parallel \text{depositCutoffBlockNumber} \parallel \text{depositCutoffBlockHash} \parallel \text{postAccountCount})$$
 3. Verification is delegated to the Diana precompile at `0x0000000000000000000000000000000000000a01`:
    $$(success, returnData) = \text{PRECOMPILE.staticcall}(\text{abi.encodeWithSelector}(\dots, \mathbf{pk}_{ML-DSA}, \sigma, \text{Digest}))$$
 4. **Hardness of ML-DSA-87**: ML-DSA-87 relies on the **Module Learning With Errors ($\text{M-LWE}_{k,l,\eta}$)** and **Module Short Integer Solution ($\text{M-SIS}_{k,l,\gamma}$)** problems over the polynomial ring $R_q = \mathbb{Z}_q[X]/(X^{256} + 1)$ with $q = 8380417$, dimension $k = 8$, $l = 7$.
@@ -182,15 +184,16 @@ If a Merkle withdrawal leaf is valid for Batch #2 on Diana, an attacker might at
 2. Submit the Diana proof to a secondary testnet or mainnet deployment (Cross-Chain Replay).
 3. Swap `assetAddress` from low-value token to high-value token (Asset Substitution).
 
-### 6.2 Cryptographic Leaf Domain Separation
-`OreVeilSettler.sol` line 201 enforces strict 5-dimensional domain separation for all leaves:
-$$\text{Leaf} = \text{keccak256}(\text{block.chainid} \parallel \text{withdrawalIndex} \parallel \text{recipient} \parallel \text{assetAddress} \parallel \text{amount})$$
+### 6.2 Cryptographic Leaf Domain Separation (V2)
+Local `OreVeilSettler.sol` enforces strict 7-dimensional ABI-encoded domain separation for all V2 withdrawal leaves:
+$$\text{Leaf} = \text{keccak256}(\text{abi.encode}(\text{block.chainid}, \text{address(this)}, \text{batchId}, \text{withdrawalIndex}, \text{recipient}, \text{assetAddress}, \text{amount}))$$
 
 ```solidity
-// Line 200-208: OreVeilSettler.sol
 bytes32 leaf = keccak256(
-    abi.encodePacked(
+    abi.encode(
         block.chainid,
+        address(this),
+        batchId,
         withdrawalIndex,
         recipient,
         asset,
@@ -198,6 +201,7 @@ bytes32 leaf = keccak256(
     )
 );
 ```
+*(Note: Legacy V1 deployed at `0xc6dCB...` uses the 5-field `abi.encodePacked` leaf.)*
 
 ### 6.3 Checks-Effects-Interactions Ordering
 To neutralize reentrancy exploits and double-spend race conditions, the storage state mutation occurs **strictly prior to external asset transfers**:
@@ -220,21 +224,24 @@ if (asset == address(0)) {
 
 ---
 
-## 7. Independent Watchtower Auditing & Slashing Conditions
+## 7. Independent Watchtower Auditing, Challenge Window & Slashing Conditions
 
-### 7.1 Threat: State Divergence / Invalid Transitions
-The sequencer could attempt to anchor an invalid state transition (crediting unbacked balances) while providing a valid signature.
+### 7.1 Threat: State Divergence / Invalid Transitions / Offline Sequencer
+The sequencer could attempt to anchor an invalid state transition, malformed DA payload, invalid `withdrawalRoot`, or replayed fill nonce while providing a valid signature, or go offline indefinitely.
 
-### 7.2 Defensive Layer: Autonomous Watchtower Replay
-`watchtower/watcher.ts` operates as a decentralized sentinel node:
-1. Ingests all `BatchSettled` logs across Diana Testnet blocks.
-2. Audits monotonic sequence continuity:
-   $$batchId_k \equiv batchId_{k-1} + 1 \quad \wedge \quad prevStateRoot_k \equiv newStateRoot_{k-1}$$
-3. Replays state transitions from genesis using deterministic account ledgers.
-4. If $computedStateRoot \neq onChainStateRoot$:
-   - Emits a structured `FraudAlert`.
-   - Transitions watchtower status to `DIVERGENT`.
-   - Halts client order ingestion and initiates on-chain sequencer slashing.
+### 7.2 Defensive Layer: Autonomous Watchtower Replay & On-Chain Challenge (Local V2)
+`watchtower/watcher.ts` operates as an independent sentinel node:
+1. Authenticates finalized height via a pinned out-of-band CometBFT trusted checkpoint (`wt_trusted_checkpoint` + `wt_verified_blocks`) and verifies EVM `transactionsRoot` / `receiptsRoot` MPT inclusion across fetched block payloads.
+2. Replays state transitions from L1 `daPayload` calldata using `WatchtowerIndependentLedger` (enforcing monotonic sequence continuity, conservation, Model A fill nonces, explicit `V1_READONLY` vs `V2_ACTIVE` state-root algorithms, and `postAccountCount` parity).
+3. **V2 On-Chain Enforcement (Implemented & Unit-Tested Locally; Pending Diana V2 Deployment):**
+   - Withdrawals are gated behind `challengeWindow` (`block.timestamp >= batchTimestamps[batchId] + challengeWindow` and `!batchChallenged[batchId]`), with permissionless execution once matured.
+   - Upon detecting deterministic fraud, Watchtower or any observer calls `challengeBatch(...)` (Reasons `1`–`5`) or `challengeStateTransition(...)` (Reasons `6`–`7`) on `OreVeilSettler.sol`, rolling back `latestBatchId` / `latestStateRoot` / `lastDepositCutoffBlock`, permanently halting the sequencer (`HALTED`), and slashing the `10 QOR` bond (50% challenger reward, 50% `0x...dEaD` burn).
+   - If the sequencer stops operating past `livenessTimeout`, anyone can call `haltOfflineSequencer()`.
+4. **Automated Challenge Lifecycle & Role Separation (`watchtower/autoChallenger.ts` + `watchtower/watcher.ts`)**:
+   - **Automatic Fraud Detection**: Always active during `syncAndVerifyFromChain()` / `processBatchWithDeposits()`; logs `FRAUD_DETECTED` and persists `wt_fraud_alerts`. RPC/CometBFT/MPT failures abort sync without generating false fraud alerts.
+   - **Automatic Proof Preparation**: `evaluateAndSubmitChallenges()` classifies provable fraud (`challengeBatch` vs `challengeStateTransition`), resolves `prevAccounts` / `depositLog` slice / `priorDaPayload`, checks `latestBatchId`, `!batchChallenged`, open `challengeWindow`, `dataHash` parity, and runs `.staticCall(...)` before any broadcast.
+   - **Automatic Challenge Submission (Opt-In Only)**: Disabled by default. Requires `OREVEIL_AUTO_CHALLENGE=true` (`autoChallengeEnabled: true`), a dedicated `OREVEIL_CHALLENGER_PRIVATE_KEY` (`challengerSigner`) separate from the sequencer address that supports deterministic local `signTransaction()` (`sendTransaction()` fallback is disabled in production), funded with dynamic balance `txMaxCost + 20%` safety margin (floored at `>= 1.0 QOR`), with its own registered ML-DSA-87 key and active Diana EVM authorization window (`remainingBlocks`, `remainingTxs`, `remainingValue >= ceil(txMaxCost / 10^12)` matching the exact `type: 0` tx `gasLimit` and `gasPrice`, target scope). Uses a durable pre-broadcast outbox (`RESERVED` -> `SIGNED_OUTBOX` -> `BROADCAST_PENDING` -> `CONFIRMED`/`EXTERNALLY_CHALLENGED`) storing only public transaction fields (`tx_to`, `tx_data`, `tx_gas_limit`, `tx_gas_price`, `nonce`, `tx_hash` — never raw signed bytes or keys) for deterministic reconstruction on restart, checks both `latest` and `pending` nonces to avoid allocating a new nonce on ambiguous outcomes, verifies `BatchChallenged` and `SequencerSlashed` attribution on our `challengerAddress`, and retries transient RPC/nonce errors with bounded exponential backoff. Note: SQLite `BEGIN IMMEDIATE` locking coordinates concurrent workers/processes sharing the same SQLite DB on a single host; separate Watchtower machines with separate local SQLite databases do not share distributed locking.
+   - **Cases Requiring Operator Intervention**: `AUTO_CHALLENGE_DISABLED` (default monitor-only mode), unprovable findings (`MISSING_DA_PAYLOAD`, `CUTOFF_HISTORY_UNAVAILABLE`, `V1_READONLY`), expired `challengeWindow`, exhausted retry/tx budget, or challenger funding/EVM-window exhaustion.
 
 ---
 
@@ -247,8 +254,48 @@ The sequencer could attempt to anchor an invalid state transition (crediting unb
 | **3** | **Toxic MEV / Front-Running** | **HIGH** | In-flight confidentiality via NIST FIPS 203 (ML-KEM-1024) + discrete 5-second FBA epochs clearing at single Uniform Price. | [`client/orderClient.ts#L70-L115`](client/orderClient.ts#L70-L115)<br>[`sequencer/matchingEngine.ts#L220-L290`](sequencer/matchingEngine.ts#L220-L290) | `test/engine/fbaMatching.test.ts`<br>`test/engine/mlKemSealing.test.ts` | 100 random orders cleared with zero slippage leakage |
 | **4** | **Sequencer Censorship / Halt** | **HIGH** | Non-custodial, trustless Layer 1 Merkle exits via `executeWithdrawal(...)`. Zero sequencer approval required. | [`contracts/OreVeilSettler.sol#L190-L224`](contracts/OreVeilSettler.sol#L190-L224) | `test/unit/MerkleWithdrawalEgress.test.ts`<br>`test/integration/LiveWithdrawalRun.test.ts` | Mined in Block `#10494588`: [`0xad360100...`](https://explore.qore.network/tx/0xad360100c3257eeba220a18528f33cee7f604d1e14f3acd8f7d172acbdffb15f) |
 | **5** | **Double-Spend / Replay** | **HIGH** | 5D domain-separated hashing (`chainId`, `index`, `recipient`, `asset`, `amount`) + atomic Checks-Effects-Interactions storage locking. | [`contracts/OreVeilSettler.sol#L200-L214`](contracts/OreVeilSettler.sol#L200-L214) | `test/unit/MerkleWithdrawalEgress.test.ts`<br>`test/unit/WithdrawalTreePipeline.test.ts` | Replay rejected on Diana L1 (`WithdrawalAlreadyProcessed()`) |
-| **6** | **Silent State Divergence / Fraud** | **MEDIUM** | Autonomous Watchtower daemon replays state transitions from L1 logs and detects mathematical discrepancies. | [`watchtower/watcher.ts#L188-L230`](watchtower/watcher.ts#L188-L230) | `test/unit/Watchtower.test.ts` | 17/17 tests passing; caught simulated `0xdeadbeef` fraud attempt |
+| **6** | **Silent State Divergence / Fraud** | **MEDIUM** | Autonomous Watchtower daemon replays state transitions from L1 logs and detects mathematical discrepancies. | [`watchtower/watcher.ts#L188-L230`](watchtower/watcher.ts#L188-L230) | `test/unit/Watchtower.test.ts` | 24/24 tests passing (Dimensions 1–6); caught simulated `0xdeadbeef` fraud attempt & verified fail-closed CometBFT validator-set authentication |
 | **7** | **Gas Price Floor Rejection** | **LOW** | Dynamic fee decorator enforces $\ge 100.0\text{ gwei}$ minimum consensus floor with 12.5% priority headroom. | [`scripts/lib/safetyGuards.ts#L35-L65`](scripts/lib/safetyGuards.ts#L35-L65) | `test/unit/SafetyGuards.test.ts` | All live Diana transactions mined within 1 block at $126.56\text{ gwei}$ |
+
+---
+
+## Live Diana RPC & CometBFT Trust Model (Empirically Verified)
+
+Direct read-only probes of live QoreChain Diana Testnet (`#10438858`, `#10716445`, `#10716532`, `#10716637`) established the following facts:
+
+1. **Consensus & Header Linkage (VERIFIED ON DIANA)**:
+   - `https://api-testnet.qore.host/cosmos/base/tendermint/v1beta1/` is live (`rpc-testnet.qore.host` failed DNS `EAI_AGAIN` during probing).
+   - At height `10716637`, 4/4 validator Ed25519 signatures (`338170843173 / 338170843173` voting power), `ValidatorSet.Hash()`, `CometBFT block_id.hash == evm.hash`, `CometBFT last_block_id.hash == evm.parentHash`, and `CometBFT header.app_hash == evm.stateRoot` all verified identically.
+   - At height `10438858`, `CometBFT header.data_hash` matched `SimpleHashFromByteSlices([SHA256(txBytes)])` of the Cosmos `block.data.txs` payload.
+2. **EVM Receipt & MPT Inclusion Boundaries (VERIFIED ON DIANA)**:
+   - `eth_getBlockByNumber` exposes `stateRoot`, `transactionsRoot`, and `receiptsRoot`, and `eth_getBlockReceipts` returns JSON receipts.
+   - `eth_getRawTransactionByHash` and `debug_getRawReceipts` return `-32601` (unsupported), and `eth_getProof` returns non-MPT 2-element proofs with `storageHash = 0x00...00`.
+3. **Resulting Watchtower Trust Model**:
+   - **Cryptographically verified**: Consensus finality, validator-set transitions (from a pinned out-of-band `wt_trusted_checkpoint` using trusting period, clock drift, adjacent `next_validators_hash`, overlap skipping, and bisection), block hashes, `parentHash` chains, EVM `stateRoot`, `transactionsRoot` / `receiptsRoot` MPT tries over fetched block txs/receipts, and `BatchSettled.dataHash == keccak256(daPayload)`.
+   - **RPC-trusted / multi-RPC mitigated**: Raw receipt/log completeness from `eth_getBlockByNumber` / `eth_getBlockReceipts` / `eth_getLogs` (Watchtower fails closed if `transactionsRoot` or `receiptsRoot` mismatches, and `DepositIngestor` supports secondary EVM RPC corroboration `requireSecondaryEvm`).
+
+---
+
+## 9. V2 Account-State Proof Security & Known Protocol Boundaries
+
+1. **V2 Account-State Root Construction**:
+   - Accounts with `balance > 0` are strictly ordered ascending by `(uint160(trader), uint160(asset))` without duplicates.
+   - Leaf hash: `keccak256(abi.encodePacked(uint8(0x00), "OREVEIL_ACCT_V2", trader, asset, balance))`.
+   - Internal node hash: `keccak256(abi.encodePacked(uint8(0x01), minChild, maxChild))`.
+   - Root commitment: `keccak256(abi.encodePacked("OREVEIL_STATE_ROOT_V2", accounts.length, merkleRoot))` (or `bytes32(0)` if empty).
+   - **Completeness argument**: Because `0x00 || "OREVEIL_ACCT_V2"` leaves (88 bytes) are domain- and length-separated from `0x01` internal nodes (65 bytes) and `accounts.length` is committed into the final root, no subset, duplicate, or reordered account list can match `batchPrevStateRoots[batchId]` except under a `keccak256` collision.
+2. **On-Chain `depositLog` Completeness**:
+   - `depositNative()` and `depositERC20()` push monotonically block-ordered `DepositRecord` entries into `depositLog`. `challengeStateTransition()` enforces 4 boundary inequalities proving `[startDepositIdx, endDepositIdx)` is the exact, complete slice in `(prevCutoff, cutoff]`.
+3. **Remaining Boundaries, Unmitigated Threats & Recovery Limitations**:
+   - **Matching Optimality (`UNVERIFIED` on-chain; explicit sequencer trust assumption)**: `OreVeilSettler.sol` enforces DA conservation, nonces, deposits, fees, clearing-price quote math, state transitions, and withdrawal balance backing on-chain, but cannot verify uniform-price clearing optimality over ML-KEM-1024 encrypted orders without an explicit ZK validity circuit (`PROPOSED` future work).
+   - **Trader Signing Boundary (Classical ECDSA vs. Optional ML-DSA-87)**: Batch settlement anchoring (`settleBatch`) and QoreChain native `MsgOpenEVMWindow` authorization strictly require **ML-DSA-87**. Client order authentication in `client/orderClient.ts` supports both classical EIP-712 `ECDSA` (used by default in `OffchainRollupPipeline.sealOrders`) and `MLDSA` (`signOrderMLDSA`). Classical trader signatures do not provide post-quantum non-repudiation unless `signOrderMLDSA` is used.
+   - **Irreversible `HALTED` State (No Unhalt / Re-Registration Path)**: Once `sequencerStatus` transitions to `HALTED` (via fraud challenge, owner `emergencyShutdown()`, or permissionless `haltOfflineSequencer()`), that `OreVeilSettler` instance cannot unhalt or register a replacement sequencer. Already-settled matured withdrawals continue via `executeWithdrawal`, and the sequencer bond (if unslashed) withdraws after `UNBONDING_DELAY` (`7 days`) once all tracked L1 liabilities reach zero.
+   - **Dedicated Challenger Prerequisites**: `OREVEIL_AUTO_CHALLENGE` defaults to `false` (monitor-only). Automated live fraud challenging requires a separately funded `OREVEIL_CHALLENGER_PRIVATE_KEY` distinct from `sequencerAddress`, its own `0x...0a02` ML-DSA-87 registration, an active scoped EVM window, and at least one honest Watchtower remaining online during the `600s` `challengeWindow`.
+   - **Bounded Account Capacity (`MAX_CHALLENGEABLE_ACCOUNTS = 256`)**: `settleBatch` enforces `postAccountCount <= 256` and exact consistency with `newStateRoot`, bounding `challengeStateTransition` calldata (25,156B base, 29,188B worst-case) and execution gas safely below Diana's `500,000,000` block gas limit and the `30,000,000` SDK per-tx limit (`1,836,556` base case to `4,272,561` worst-case gas; exact run metrics recorded in `test/unit/GasCapacityBenchmark.test.ts`).
+   - **QoreX 1.2.5 Operational Compatibility Threats & Mitigations**:
+     - *Default QOR-Only EVM Window Replacement (`nativeOnly = true`):* Opening a default QoreX 1.2.5 EVM window immediately replaces any active window with `nativeOnly = true`, blocking `depositNative`, `settleBatch`, and `executeWithdrawal`. Mitigated by `assertScopedEvmWindow(...)` in `scripts/lib/safetyGuards.ts`, `liveBroadcast.ts`, `vaultIngress.ts`, `merkleWithdrawalEgress.ts`, `live-v2-lifecycle.ts`, and `--force` replacement guard in `scripts/reopen-evm-window.ts`, plus Diana v3.2.9 `pqc_evm_window_used` monitoring in `watchtower/watcher.ts`.
+     - *Out-of-Band Key Repair / Rotation Desync (`0x...0a02` vs `OreVeilSettler.sequencerPublicKey`):* `settleBatch` verifies signatures against `sequencerPublicKey` stored at registration, while `scheduleKeyRotation` requires `0x...0a02` to match the candidate key and enforces a 48-hour `ROTATION_DELAY`. Operators must never run QoreX Key Repair or key rotation out-of-band on the active sequencer account without synchronizing `scheduleKeyRotation` -> `48h` -> `activateKeyRotation`. Mitigated by read-only `0x...0a02` hash-parity and `rotationPending == false` checks in `scripts/lib/deploymentGuards.ts`, `scripts/verify-settler-v2.ts`, and `scripts/lib/preflightCheck.ts`.
+   - **Post-Hackathon Governance Upgrade Path (Diana PQC Multisig):** Currently `Ownable.owner` is the single EOA `0x7DE7d6CC73002f44A76334392555C9A4dDc0B561` (timing parameters and `trustedFeeVault` are already permanently locked). Transferring `Ownable` admin control (`pause`, `setSupportedToken`, `emergencyShutdown`) to a Diana ML-DSA-87 multisig is deferred post-hackathon pending full EVM-lane multisig co-signing validation.
 
 ---
 

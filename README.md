@@ -3,31 +3,37 @@
 > **Post-Quantum Frequent Batch Auction (FBA) Rollup on QoreChain**
 
 [![Diana Testnet](https://img.shields.io/badge/Network-QoreChain%20Diana%20Testnet%20(9800)-00ff88?style=for-the-badge&logo=blockchain&logoColor=white)](https://explore.qore.network)
-[![Tests Passing](https://img.shields.io/badge/Automated%20Tests-286%20Passing%20(100%25)-brightgreen?style=for-the-badge)](https://github.com/youngcrypton/Orveil)
+[![Tests Passing](https://img.shields.io/badge/Verified%20Suites-478%20Passing%20(25%20Suites)-brightgreen?style=for-the-badge)](https://github.com/youngcrypton/Orveil)
 [![NIST FIPS 204](https://img.shields.io/badge/Signatures-NIST%20FIPS%20204%20(ML--DSA--87)-blue?style=for-the-badge)](https://csrc.nist.gov/pubs/fips/204/final)
 [![NIST FIPS 203](https://img.shields.io/badge/Encryption-NIST%20FIPS%20203%20(ML--KEM--1024)-purple?style=for-the-badge)](https://csrc.nist.gov/pubs/fips/203/final)
 [![MCP Integrated](https://img.shields.io/badge/AI--Native-Model%20Context%20Protocol%20(MCP)-orange?style=for-the-badge)](mcp/oreveil-server.ts)
 
-OreVeil is a decentralized, post-quantum Layer 2 rollup engineered to eliminate toxic Maximal Extractable Value (MEV), sandwich attacks, and latency arbitrage. By combining in-flight post-quantum client sealing, discrete 5-second Frequent Batch Auctions (FBA), and on-chain settlement anchored by NIST FIPS 204 signatures via QoreChain's native EVM precompile `0x...0a01`, OreVeil delivers institutional-grade trade execution that remains mathematically secure in the quantum era.
+OreVeil is a post-quantum Frequent Batch Auction (FBA) execution and settlement rollup built on **QoreChain Diana Testnet (`chainId: 9800`)**. Orders are sealed client-side with NIST FIPS 203 (**ML-KEM-1024** + **AES-256-GCM**), cleared off-chain at a uniform clearing price ($p^*$), published as canonical Layer 1 Data Availability calldata, anchored on-chain using NIST FIPS 204 (**ML-DSA-87**) signatures verified by QoreChain's native EVM precompile `0x...0a01`, audited independently by an autonomous CometBFT + MPT + SQLite Watchtower, and exited permissionlessly via 7-field Merkle withdrawal proofs after a mandatory `600s` challenge window.
+
+> **Cryptographic Architecture (3-Algorithm Separation):** On-chain batch settlement (`settleBatch`) and QoreChain authorization windows require **ML-DSA-87** (NIST FIPS 204, `0x...0a01`); confidential order sealing uses **ML-KEM-1024 + AES-256-GCM** (NIST FIPS 203); L2 trader/account order authentication supports **ML-DSA-44** (`qledger-v1` profile via `signOrderMLDSA44` / `requirePqOrderAuth=true`), **ML-DSA-87** (`signOrderMLDSA`), and backward-compatible **EIP-712 ECDSA**.
+
+> **Path B Custom EVM Architecture Note:** OreVeil intentionally retains its live custom EVM settlement contract (`OreVeilSettler` V2 at `0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0`) rather than migrating to native Cosmos `x/rdk`. Accordingly, V2 uses its locked testnet parameters (`10.0 QOR` slashable sequencer bond, `600s` fraud challenge window, `3,600s` liveness timeout) rather than native `x/rdk` defaults (`10,000 QOR` rollup stake, `1,000 QOR` bond, `3,600s` challenge window).
 
 ---
 
-## Verified Diana Testnet Evidence Ledger
+## Verified Diana Testnet Evidence Ledger (`OreVeilSettler` V2 — Active)
 
-All contracts, precompiles, and settlement operations are deployed and verified live on **QoreChain Diana Testnet** (`chainId: 9800`).
+Active V2 Contract: [`0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0`](https://explore.qore.network/address/0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0) (`deployments/diana-v2.json`, verified `9/9 [PASSED]` via `scripts/verify-settler-v2.ts`).
 
-| Operation | Target / Identifier | Diana Block Height | Mined Transaction Receipt |
+| Operation | Target / Details | Diana Block | Mined Transaction Receipt |
 | :--- | :--- | :---: | :--- |
-| **Settler Vault Deployment** | `0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44` | `#10323295` | [`0x43e145d976d19bef2954c9bb2e784a1a55a0ee2249c51e96f2f9a8afe4167fb7`](https://explore.qore.network/tx/0x43e145d976d19bef2954c9bb2e784a1a55a0ee2249c51e96f2f9a8afe4167fb7) |
-| **Sequencer KEM Registration**| ML-KEM-1024 Public Key (1,568 B) | `#10372805` | [`767C59413D80DA843CC11C2D81164267E0993625B93E70EAFF7D8BA21A4961B5`](https://explore.qore.network/tx/767C59413D80DA843CC11C2D81164267E0993625B93E70EAFF7D8BA21A4961B5) |
-| **Live Batch #1 Settlement** | Monotonic Anchor (`batchId: 1`) | `#10438858` | [`0x9cc8a59ad33de51cf9d502954e7279d54628ba12609de190e684b6ff64636695`](https://explore.qore.network/tx/0x9cc8a59ad33de51cf9d502954e7279d54628ba12609de190e684b6ff64636695) |
-| **Cosmos AMM Swap (Badge #4)**| Pool #2 Swap (`uqor` ➔ `fUSD`) | `#10484670` | [`660C8D14A29D97358C235DBEB1BC2BE7FDCDACE25FD0E3B03A2101A585B8D415`](https://explore.qore.network/tx/660C8D14A29D97358C235DBEB1BC2BE7FDCDACE25FD0E3B03A2101A585B8D415) |
-| **Live Vault Deposit #1** | Escrow Ingress ($1.0\text{ QOR}$) | `#10494578` | [`0x78082f34688d43bab5edfb6e92f246d44ae5bf76dee36908e6668cd65eebfbaf`](https://explore.qore.network/tx/0x78082f34688d43bab5edfb6e92f246d44ae5bf76dee36908e6668cd65eebfbaf) |
-| **Live Batch #2 Settlement** | Quantum Anchor via `0x...0a01` | `#10494583` | [`0x1c2f661c67a2bd1cc46e7ba7ffb68bf8086a5ac527e6fecc135c9f38d9150539`](https://explore.qore.network/tx/0x1c2f661c67a2bd1cc46e7ba7ffb68bf8086a5ac527e6fecc135c9f38d9150539) |
-| **Trustless Merkle Withdrawal**| Escrow Egress ($1.0\text{ QOR}$) | `#10494588` | [`0xad360100c3257eeba220a18528f33cee7f604d1e14f3acd8f7d172acbdffb15f`](https://explore.qore.network/tx/0xad360100c3257eeba220a18528f33cee7f604d1e14f3acd8f7d172acbdffb15f) |
-| **Replay Protection Audit** | Second Submission Rejection | `#10494588` | Mined on Diana L1; strictly reverted with `WithdrawalAlreadyProcessed()` |
+| **V2 Settler Deployment** | `0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0` | `#10845301` | [`0x0aaccde6140f23f4004b518cd5a78df087859b96d84af3886dd9027ff7d3e45f`](https://explore.qore.network/tx/0x0aaccde6140f23f4004b518cd5a78df087859b96d84af3886dd9027ff7d3e45f) |
+| **Scoped EVM Window** | V2-only `allowedTargets`, `nativeOnly: false` | `#10848748` | [`790583A8FC691F450295D21DCE27A6965A87CF5DB5539556A602C6635106AA17`](https://explore.qore.network/tx/790583A8FC691F450295D21DCE27A6965A87CF5DB5539556A602C6635106AA17) |
+| **V2 Timing Parameters** | `challengeWindow = 600s`, `livenessTimeout = 3600s` | `#10849471` | [`0x96cd75500fb0b0c7d56b606f7f8f91e19b42977ce4a8b42524578c2849c4c094`](https://explore.qore.network/tx/0x96cd75500fb0b0c7d56b606f7f8f91e19b42977ce4a8b42524578c2849c4c094) |
+| **V2 Trusted Fee Vault** | `0x7DE7d6CC73002f44A76334392555C9A4dDc0B561` | `#10849473` | [`0xc152b5d21d57b1e03751e3eb2c18006b9694efabaa267eab479b4e779fa0a68a`](https://explore.qore.network/tx/0xc152b5d21d57b1e03751e3eb2c18006b9694efabaa267eab479b4e779fa0a68a) |
+| **V2 Sequencer Registration** | `10.0 QOR` bond + `0x...0a02` PQC parity | `#10849785` | [`0xd8f6822619f528c2de0d7b721f94b1c7f343dde3d311c4cf272422eea7c9dc92`](https://explore.qore.network/tx/0xd8f6822619f528c2de0d7b721f94b1c7f343dde3d311c4cf272422eea7c9dc92) |
+| **V2 Live Deposit #1** | `depositNative()` (`0.02 QOR` L1 custody) | `#10862493` | [`0x9e07a7b75ac81386ff1a28fc960f8c71ae981462395765afe5c22846cdada7d9`](https://explore.qore.network/tx/0x9e07a7b75ac81386ff1a28fc960f8c71ae981462395765afe5c22846cdada7d9) |
+| **V2 Live Batch #1 Settlement** | `settleBatch()` (`4,627`B ML-DSA-87 via `0x...0a01`, `143`B DA) | `#10862739` | [`0x5b691f9e7bd802318b4abc22e5dcfe7a0407bb1986670b699be2be4e1c9a074b`](https://explore.qore.network/tx/0x5b691f9e7bd802318b4abc22e5dcfe7a0407bb1986670b699be2be4e1c9a074b) |
+| **V2 Live Merkle Withdrawal** | `executeWithdrawal()` (`0.01 QOR`, `720s >= 600s` wait, 7-field leaf) | `#10863245` | [`0x142b21df215894bbd0e6cb53fa3543e1c537407bef8e9b933b7695464b5b1bdc`](https://explore.qore.network/tx/0x142b21df215894bbd0e6cb53fa3543e1c537407bef8e9b933b7695464b5b1bdc) |
+| **Live Watchtower Audit** | CometBFT + MPT + SQLite (`#10862490..#10863250`) | `#10863250` | `HEALTHY_AND_VERIFIED` (`1` deposit, `1` batch, `1` withdrawal, `0` divergence) |
+| **Sequencer KEM Registration** | ML-KEM-1024 Public Key (`1,568` B) on Cosmos | `#10372805` | [`767C59413D80DA843CC11C2D81164267E0993625B93E70EAFF7D8BA21A4961B5`](https://explore.qore.network/tx/767C59413D80DA843CC11C2D81164267E0993625B93E70EAFF7D8BA21A4961B5) |
 
-*Full receipts, fee economics, and cryptographic hashes are documented in [`EVIDENCE.md`](EVIDENCE.md).*
+*Archived V1 historical receipts (`0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44`) and full V2 fee/gas/event breakdowns are documented in [`EVIDENCE.md`](EVIDENCE.md).*
 
 ---
 
@@ -56,7 +62,7 @@ All contracts, precompiles, and settlement operations are deployed and verified 
 │                                      │                                      │
 │  3. ON-CHAIN QUANTUM SETTLEMENT      │ settleBatch(...) Calldata            │
 │  ┌───────────────────────────────────▼────────────────────────────────────┐ │
-│  │ QoreChain Diana L1 Vault (OreVeilSettler.sol at 0xc6dCB457...)         │ │
+│  │ QoreChain Diana L1 Vault (OreVeilSettler.sol at 0x20451C81...)         │ │
 │  │ • Enforces Monotonic Sequence: batchId == latestBatchId + 1            │ │
 │  │ • Calls Native Precompile: 0x0000000000000000000000000000000000000a01   │ │
 │  │ • Validates 4,627-byte Dilithium-5 Signature in Consensus              │ │
@@ -65,7 +71,7 @@ All contracts, precompiles, and settlement operations are deployed and verified 
 │                                      │                                      │
 │  4. TRUSTLESS EGRESS & AUDITING      ▼                                      │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
-│  │ • User Merkle Withdrawal: executeWithdrawal(...) with 5D Domain Proof  │ │
+│  │ • User Merkle Withdrawal: executeWithdrawal(...) with 7-Field V2 Proof │ │
 │  │ • Autonomous Watchtower: watchtower/watcher.ts audits L1 & flags fraud │ │
 │  └────────────────────────────────────────────────────────────────────────┘ │
 └─────────────────────────────────────────────────────────────────────────────┘
@@ -87,68 +93,60 @@ To ensure transparent compliance with hackathon verification standards, OreVeil 
 | **Tier 1: Local Unit Tests** | Validates EVM error branches, invalid calldata sizes, and ABI encoding logic without incurring testnet gas. | Local Hardhat EVM (chainId: 31337) | Injects local bytecode override at `0x...0a01` solely to simulate negative revert paths (e.g., when precompile returns `false`). |
 | **Tier 2: Live Testnet Integration** | Proves 100% real-world compatibility against live QoreChain infrastructure and real precompiles. | QoreChain Diana Testnet (chainId: 9800) | **100% Zero Mocks**. Real RPC queries, authentic `@qorechain/qoresign` keys, live precompile `0x...0a01` staticcalls. |
 
-### Test Pass Status
-```
-  286 passing (3m) across 15 test suites (100% pass rate)
-```
-
-1. `test/sdk-connection.test.ts` (10 tests) — Live Diana RPC & Precompile `0x...0a01` staticcall verification.
-2. `test/unit/OreVeilSettler.test.ts` (13 tests) — L1 settlement vault, return length checks, reentrancy guards.
-3. `test/unit/MerkleWithdrawal.test.ts` (7 tests) — Domain-separated leaf serialization and double-spend rejection.
-4. `test/unit/OrderSealing.test.ts` (15 tests) — 5-layer ML-KEM-1024 sealing and AES-GCM envelope integrity.
-5. `test/unit/MatchingEngine.test.ts` (18 tests) — FBA uniform clearing price calculation and partial fill math.
-6. `test/unit/BatchSequencer.test.ts` (14 tests) — 4,627-byte ML-DSA-87 signature derivation and calldata packaging.
-7. `test/unit/PreflightCheck.test.ts` (10 tests) — Account solvency and live Diana network parameter audits.
-8. `test/unit/OffchainPipeline.test.ts` (12 tests) — Off-chain cryptographic pipeline and reversible state models.
-9. `test/unit/SafetyGuards.test.ts` (10 tests) — Gas price floor ($\ge 100\text{ gwei}$) and Cosmos EVM window guards.
-10. `test/unit/DryRunSimulation.test.ts` (12 tests) — Zero-gas pre-flight staticcall simulation.
-11. `test/unit/LiveBroadcast.test.ts` (15 tests) — Transaction decoration, receipt parsing, and balance deltas.
-12. `test/unit/VaultIngress.test.ts` (15 tests) — Multi-asset escrow ingress and balance growth telemetry.
-13. `test/unit/WithdrawalTreePipeline.test.ts` (15 tests) — Binary Merkle tree proofs and Batch #2 quantum anchor.
-14. `test/unit/MerkleWithdrawalEgress.test.ts` (15 tests) — Live on-chain Merkle withdrawal execution and replay defense.
-15. `test/unit/Watchtower.test.ts` (17 tests) — Live Diana event log ingestion, state replay, and fraud detection.
-16. `test/unit/AmmSwapBadge.test.ts` (12 tests) — Cosmos AMM Pool #2 swap verification and Ship Weeks badge proof.
-17. `test/unit/CbomAudit.test.ts` (12 tests) — CycloneDX 1.6 CBOM validation via `@qorechain/qorescan`.
-18. `test/unit/McpServer.test.ts` (18 tests) — Model Context Protocol tool schemas and live Diana execution handlers.
-19. `test/integration/LiveDemoRun.test.ts` (18 tests) — End-to-end dry-run and live batch settlement integration.
-20. `test/integration/LiveWithdrawalRun.test.ts` (18 tests) — End-to-end vault deposit, batch anchor, and withdrawal egress.
+### Test Pass Status (2026-11-28 Verified Baseline)
+- **25 Active Suites Verified:** **478 passing, 0 failing** (`npx hardhat compile` = 0, `npx tsc --noEmit` = 0).
+- **Live Read-Only Verifier:** `npx ts-node scripts/verify-settler-v2.ts` -> **9/9 [PASSED]** on `0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0`.
+- **Live V2 Dry-Runs (Zero Gas):** `npx ts-node scripts/live-demo-run.ts --v2 --dry-run` and `--v2 --mldsa-orders --dry-run` both pass `0x...0a01` `staticCall` rehearsal.
+- *(Legacy V1-only CLI dry-run tests `LiveDemoRun.test.ts` and `LiveWithdrawalRun.test.ts` target archived pre-Stage 4 V1 bytecode `0xc6dCB...` and are excluded from the active V2 regression run.)*
 
 ---
 
 ## 60-Second Juror Quickstart
 
-Hackathon jurors can independently verify the entire codebase in under 60 seconds using standard Node.js toolchains:
-
-### 1. Clone & Install
+### 1. Clone, Install & Build
 ```bash
 git clone https://github.com/youngcrypton/Orveil.git
 cd Orveil
 npm install
+npx hardhat compile && npx tsc --noEmit
 ```
 
-### 2. Run Full Automated Test Suite (286 Passing Tests)
+### 2. Verify Live Diana V2 Deployment (Read-Only, Zero Gas)
 ```bash
-npm test
+npx ts-node scripts/verify-settler-v2.ts
 ```
-*Executes all unit, engine, and live Diana Testnet integration tests. Output confirms 286 passing tests with zero failures.*
 
-### 3. Launch the Autonomous Watchtower Replay Daemon
+### 3. Run Local V2 End-to-End Acceptance & Hardening Suites
 ```bash
-npm run watchtower
+npm run test:acceptance
+npx hardhat test test/integration/V2EndToEnd.test.ts test/unit/WatchtowerHardening.test.ts test/unit/WatchtowerAutoChallenge.test.ts test/unit/SafetyGuards.test.ts test/unit/CbomAudit.test.ts test/unit/McpServer.test.ts
 ```
-*Connects to live Diana Testnet RPC, scans `BatchSettled` logs starting from contract deployment block `#10323295`, and replays state transitions.*
 
-### 4. Inspect the Model Context Protocol (MCP) Server for AI Agents
+### 4. Pin CometBFT Checkpoint & Run Watchtower Single-Pass Audit (Read-Only)
 ```bash
-npm run mcp:server
+npx ts-node --files scripts/pin-comet-checkpoint.ts
+npx ts-node --files watchtower/watcher.ts --once
 ```
-*Initializes the official JSON-RPC stdio server exposing rollup inspection and Merkle verification tools.*
 
-### 5. Verify Cryptographic Bill of Materials (CBOM)
+### 5. Cross-Verify Using QoreX 1.2.5 Developer Mode (Zero Code)
+Enable **Developer Mode** in QoreX (Settings on mobile, or click the version number 7 times in the extension):
+- **PQC Inspector:** Inspect `0x7DE7d6CC73002f44A76334392555C9A4dDc0B561` (`qor10hnadnrnqqh5ffmrxsuj24wf5nwupdtp0zw8kt`) to verify on-chain ML-DSA-87 registration (`2,592`B, Proof-of-Possession active).
+- **EVM Window Inspector:** Verify that OreVeil's window uses `nativeOnly: false` scoped strictly to `0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0` (never QoreX's default QOR-only window).
+- **Transaction / Hybrid Inspector:** Inspect Batch `#1` (`0x5b691f9e...`) and Withdrawal (`0x142b21df...`) on Diana (`chainId: 9800`).
+- **Simulation Workbench:** Dry-run EVM calls against `0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0` without signing or broadcasting.
+
+### 6. Verify Portable Settlement Receipt (Offline & Against Live Diana)
+```bash
+# Independently verify live Diana V2 Batch #1 receipt (offline ML-DSA-87 pqVerify + live L1 root cross-check)
+npx ts-node scripts/verify-settlement-receipt.ts deployments/receipt-v2-batch1.json
+npx ts-node scripts/verify-settlement-receipt.ts deployments/receipt-v2-batch1.json --offline
+```
+
+### 7. Verify Cryptographic Bill of Materials (CBOM) & MCP Server
 ```bash
 npm run audit:cbom
+npm run mcp:server
 ```
-*Validates the CycloneDX 1.6 post-quantum cryptographic inventory in `cbom.json` using `@qorechain/qorescan`.*
 
 ---
 
@@ -158,46 +156,73 @@ npm run audit:cbom
 oreveil/
 ├── .env.example                  # Self-documenting environment configuration template
 ├── README.md                     # Master protocol documentation & juror verification hub
-├── EVIDENCE.md                   # Verifiable Diana Testnet receipts, blocks, and explorer links
-├── THREAT_MODEL.md               # Formal post-quantum threat model & Shor's algorithm proof
+├── EVIDENCE.md                   # Verifiable Diana Testnet V2 & archived V1 receipts and proofs
+├── THREAT_MODEL.md               # Formal post-quantum threat model & cryptographic boundaries
 ├── AI_USAGE.md                   # AI-native engineering architecture & human ownership statement
+├── DESIGN.md                     # Visual identity & design system specification
 ├── cbom.json                     # Certified CycloneDX 1.6 Cryptographic Bill of Materials
 ├── package.json                  # Dependencies, scripts, and official @qorechain SDK bindings
 ├── hardhat.config.ts             # Solidity 0.8.24 config with viaIR optimizer enabled
 ├── client/
-│   └── orderClient.ts            # Client-side ML-KEM-1024 sealing & AES-256-GCM envelope assembly
+│   └── orderClient.ts            # ML-KEM-1024 + AES-256-GCM sealing & ML-DSA-44/87/ECDSA order auth
 ├── contracts/
-│   ├── OreVeilSettler.sol        # L1 settlement vault and ML-DSA-87 precompile caller (0x...0a01)
-│   └── interfaces/
-│       ├── IPQCVerifier.sol      # Native precompile 0x...0a01 interface
-│       └── IPQCStatus.sol        # Native precompile 0x...0a02 interface
+│   ├── OreVeilSettler.sol        # L1 V2 settlement vault, custody cutoffs, fraud slashing & 0x...0a01/0a02
+│   ├── interfaces/
+│   │   ├── IPQCVerifier.sol      # Native precompile 0x...0a01 interface (ML-DSA-87 verification)
+│   │   └── IPQCStatus.sol        # Native precompile 0x...0a02 interface (PQC registration & PoP status)
+│   └── test/                     # Local Hardhat mock harnesses for isolated negative-path testing
+├── deployments/
+│   ├── diana-v2.json             # Active Diana V2 contract deployment record (0x20451C81...)
+│   ├── receipt-v2-batch1.json    # Portable settlement receipt for live Diana V2 Batch #1
+│   ├── v2-batch1-withdrawal.json # Live Diana V2 7-field Merkle withdrawal proof artifact
+│   ├── comet-checkpoint.json     # Pinned Diana CometBFT validator set checkpoint
+│   ├── diana.json                # Archived V1 deployment record (0xc6dCB457...)
+│   └── batch-3-withdrawals.json  # Archived V1 16-leaf Merkle withdrawal artifact
 ├── mcp/
-│   └── oreveil-server.ts         # Model Context Protocol (MCP) server for autonomous AI agents
+│   └── oreveil-server.ts         # Model Context Protocol (MCP) server targeting active Diana V2
 ├── sequencer/
 │   ├── matchingEngine.ts         # Frequent Batch Auction (FBA) uniform-price clearing & state roots
-│   └── batchSequencer.ts         # L1 batch anchor submitter & NIST FIPS 204 (ML-DSA-87) signer
+│   ├── batchSequencer.ts         # L1 batch anchor builder & NIST FIPS 204 (ML-DSA-87) signer
+│   ├── batchEncoding.ts          # Canonical V2 binary DA serializer & strict decoder
+│   ├── custodyStore.ts           # Deterministic SQLite L2 account & deposit custody ledger
+│   ├── depositIngestor.ts        # Finalized L1 deposit indexer & cutoff verifier
+│   └── orderInbox.ts             # Canonical pre-batch L2 order inbox with replay & expiry guards
 ├── watchtower/
-│   └── watcher.ts                # Autonomous L1 event monitor, state replayer, and fraud alert daemon
+│   ├── watcher.ts                # Autonomous CometBFT + MPT + SQLite state replayer & window monitor
+│   └── autoChallenger.ts         # Durable SQLite SIGNED_OUTBOX fraud-challenge submitter
 ├── scripts/
 │   ├── lib/
-│   │   ├── preflightCheck.ts     # Pre-flight environment & account solvency diagnostic module
+│   │   ├── preflightCheck.ts     # Pre-flight environment, PQC parity & account solvency checks
+│   │   ├── deploymentGuards.ts   # Diana V2 pre-deploy & post-registration invariant guards
+│   │   ├── safetyGuards.ts       # Consensus gas floor & QoreX 1.2.5 scoped EVM window guards
 │   │   ├── offchainPipeline.ts   # Off-chain cryptographic execution & reversible state engine
-│   │   ├── safetyGuards.ts       # Consensus gas floor enforcement & EVM authorization window auditor
+│   │   ├── settlementReceipt.ts  # Portable settlement receipt builder & offline/on-chain verifier
+│   │   ├── v2AdminActions.ts     # Pre-registration V2 timing & fee-vault configuration helpers
 │   │   ├── dryRunSimulation.ts   # Pre-flight staticcall simulation engine
 │   │   ├── liveBroadcast.ts      # Live on-chain transaction dispatcher & receipt extractor
 │   │   ├── vaultIngress.ts       # Multi-asset deposit ingress pipeline
-│   │   ├── withdrawalTreePipeline.ts # Off-chain Merkle withdrawal tree & Batch #2 quantum anchor
+│   │   ├── withdrawalTreePipeline.ts # 7-field V2 Merkle withdrawal tree & proof generator
 │   │   └── merkleWithdrawalEgress.ts # Live on-chain trustless Merkle withdrawal egress engine
-│   ├── live-demo-run.ts          # Master dual-mode CLI runner (--dry-run & --broadcast)
-│   ├── live-withdrawal-run.ts    # Master dual-mode withdrawal runner (--dry-run & --broadcast)
+│   ├── verify-settler-v2.ts      # Read-only 9-check live Diana V2 contract verifier
+│   ├── verify-settlement-receipt.ts # Standalone CLI verifier for portable settlement receipts
+│   ├── pin-comet-checkpoint.ts   # Fetches & pins live Diana CometBFT validator checkpoint
+│   ├── live-v2-lifecycle.ts      # Custody-backed V2 deposit -> settleBatch -> withdrawal runner
+│   ├── configure-settler-v2.ts   # Pre-registration V2 timing & trustedFeeVault runner
+│   ├── register-sequencer-v2.ts  # V2 sequencer registration & 10.0 QOR bond runner
+│   ├── open-scoped-evm-window.ts # Opens V2-scoped EVM window (nativeOnly=false, allowedTargets)
+│   ├── live-demo-run.ts          # Dual-mode FBA CLI runner (--v2, --mldsa-orders, --dry-run)
+│   ├── live-withdrawal-run.ts    # Dual-mode withdrawal CLI runner (--v2, --dry-run)
 │   ├── claim-swap-badge.ts       # Live Cosmos AMM Pool #2 swap pipeline (Ship Weeks Badge #4)
 │   └── generate-cbom.ts          # Automated CycloneDX 1.6 CBOM generator via @qorechain/qorescan
 └── test/
-    ├── sdk-connection.test.ts    # Live Diana testnet RPC & precompile 0x...0a01 verification
+    ├── sdk-connection.test.ts    # Live Diana testnet RPC & precompile 0x...0a01/0a02 verification
+    ├── helpers/                  # Independent FBA reference matcher & deterministic crypto test vectors
     ├── integration/
-    │   ├── LiveDemoRun.test.ts   # E2E integration test suite for batch settlement
-    │   └── LiveWithdrawalRun.test.ts # E2E integration test suite for Merkle withdrawal
-    └── unit/                     # 16 modular unit test suites covering all protocol layers
+    │   ├── V2EndToEnd.test.ts    # Full V2 deposit -> FBA settle -> 600s wait -> withdraw -> Watchtower E2E
+    │   ├── LocalAcceptance.test.ts # Comprehensive Stages 2–8 local acceptance suite
+    │   ├── LiveDemoRun.test.ts   # Legacy V1 CLI dry-run integration test
+    │   └── LiveWithdrawalRun.test.ts # Legacy V1 withdrawal CLI dry-run integration test
+    └── unit/                     # 31 modular unit test suites (25 active V2 suites, 478 passing checks)
 ```
 
 ---
@@ -210,10 +235,76 @@ oreveil/
 | **Cosmos Chain ID** | `qorechain-diana` | RPC: `https://rpc-testnet.qore.host` / REST: `https://api-testnet.qore.host` |
 | **Native Denom** | `uqor` | $1\text{ QOR} = 10^6\text{ uqor}$ (Exponent: 6) |
 | **Minimum Gas Price Floor** | `0.1 uqor` | Enforced consensus floor: `100,000,000,000 wei` |
-| **Settler Vault Contract** | `OreVeilSettler.sol` | [`0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44`](https://explore.qore.network/address/0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44) |
+| **Settler Vault V2 (Active)** | `OreVeilSettler.sol` (V2) | [`0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0`](https://explore.qore.network/address/0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0) |
+| **Settler Vault V1 (Archived)** | `OreVeilSettler.sol` (V1) | [`0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44`](https://explore.qore.network/address/0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44) |
 | **PQC Verifier Precompile** | ML-DSA-87 Verifier | `0x0000000000000000000000000000000000000a01` |
 | **PQC Key Status Precompile**| Key Registration Status | `0x0000000000000000000000000000000000000a02` |
 | **Block Explorer** | Diana Explorer | [https://explore.qore.network](https://explore.qore.network) |
+
+---
+
+## Local Pre-Deployment Acceptance & V2 Verification
+
+The full V2 protocol lifecycle can be reproduced locally on Hardhat EVM (`chainId: 31337`):
+
+```bash
+# 1. Compile Solidity contracts and run TypeScript typechecking
+npx hardhat compile
+npx tsc --noEmit
+
+# 2. Run the complete end-to-end local acceptance suite (Stages 2–8)
+npm run test:acceptance
+
+# 3. Run the core Watchtower, Custody, Settler, Deployment-Guard & Safety-Guard suites
+npx hardhat test test/unit/WatchtowerHardening.test.ts test/unit/WatchtowerAutoChallenge.test.ts test/unit/Stage6CustodyAccounting.test.ts test/unit/Stage6CustodySafety.test.ts test/unit/Stage6DepositIngestion.test.ts test/unit/OreVeilSettler.test.ts test/unit/DeploymentGuards.test.ts test/unit/ScopedEvmWindow.test.ts test/unit/SafetyGuards.test.ts
+```
+
+### Local vs. Live Diana Boundary
+- **Verified Locally with Real Cryptography:** NIST FIPS 204 (`ML-DSA-87` via `@qorechain/qoresign` and `ML-DSA-44` `qledger-v1` via `@noble/post-quantum/ml-dsa.js`), NIST FIPS 203 (`ML-KEM-1024` + `AES-256-GCM` via `@noble/post-quantum/ml-kem.js` and `client/orderClient.ts`), deterministic FBA trade matching (`sequencer/matchingEngine.ts`), V2 `OreVeilSettler` fraud challenges (`challengeBatch` / `challengeStateTransition`), Watchtower `startDaemon()` / independent SQLite `wt_*` custody reconstruction, durable `SIGNED_OUTBOX` crash recovery, `pqc_evm_window_used` alerting, and QoreX 1.2.5 `nativeOnly` / `0x...0a02` drift guards. Note: Client order signatures support `MLDSA44` (`qledger-v1`, `signOrderMLDSA44` / `requirePqOrderAuth=true`), `MLDSA` (`signOrderMLDSA` / `--mldsa-orders`), and backward-compatible `ECDSA`; batch anchoring on L1 strictly requires `ML-DSA-87`.
+- **Verified Live on Diana (`chainId: 9800`):** Full V2 lifecycle on `0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0`: deployment (`#10845301`), scoped EVM authorization window (`#10848748`), `challengeWindow = 600s` / `livenessTimeout = 3600s` (`#10849471`), `trustedFeeVault` (`#10849473`), sequencer registration with `10.0 QOR` bond (`#10849785`), live L1 deposit (`0.02 QOR`, `#10862493`), live Batch `#1` `settleBatch` (`4,627`B ML-DSA-87 via `0x...0a01`, `143`B V2 DA, `#10862739`), `720s >= 600s` challenge-window wait, live 7-field Merkle withdrawal (`0.01 QOR`, `#10863245`), replay rejection (`WithdrawalAlreadyProcessed`), independent live Watchtower CometBFT + MPT + SQLite audit (`HEALTHY_AND_VERIFIED`), `verify-settler-v2.ts` (`9/9 [PASSED]`), and ML-KEM-1024 Cosmos registry (`#10372805`).
+- **Explicit Scope & Post-Hackathon Deferrals:** Live Batch `#1` exercised L1 deposit custody + ML-DSA-87 settlement + 7-field Merkle withdrawal (`marketsCount = 0`); multi-asset FBA order matching is verified locally in Hardhat (`V2EndToEnd.test.ts`, `LocalAcceptance.test.ts`, `MatchingEngine.test.ts`) and via live Diana `staticCall` (`live-demo-run.ts --v2 --mldsa-orders --dry-run`). Live on-chain fraud slashing (`challengeBatch`/`challengeStateTransition`) and dedicated challenger EOA funding (`OREVEIL_AUTO_CHALLENGE=false` default) and Diana PQC multisig `Ownable` governance transfer are deferred post-hackathon. `@qorechain/rdk` is listed in `package.json` but is unused (OreVeil uses EVM calldata DA + `@qorechain/qoresign` + `@qorechain/sdk`).
+
+### Diana V2 Deployment & Operations Runbook
+
+> **Status:** **Stages 1–5 Complete on Diana Testnet.** V2 is live at `0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0` (`deployments/diana-v2.json`). Never run `--broadcast` or `OREVEIL_BROADCAST=true` commands without explicit operator approval.
+
+1. **Run local verification**:
+   ```bash
+   npx hardhat compile && npx tsc --noEmit && npm run test:acceptance
+   ```
+2. **Review deployer address & window parameters** (dry-run by default; no signer initialized, no broadcast):
+   ```bash
+   npx ts-node scripts/reopen-evm-window.ts
+   ```
+3. **Reopen deployer's unscoped EVM authorization window** *(requires `--broadcast` & explicit human approval; skip if an unscoped window is already live)*:
+   ```bash
+   npx ts-node scripts/reopen-evm-window.ts --broadcast
+   ```
+4. **Dry-run & deploy `OreVeilSettler` V2** *(enforces `chainId=9800`, approved deployer, live window, and no existing `diana-v2.json`)*:
+   ```powershell
+   $env:OREVEIL_DRY_RUN="true"; npx hardhat run scripts/deploy-settler.ts --network diana
+   Remove-Item Env:OREVEIL_DRY_RUN; npx hardhat run scripts/deploy-settler.ts --network diana
+   ```
+5. **Confirm V2 deployment record**: Verify `deployments/diana-v2.json` was created from `receipt.status === 1` with the deployed V2 contract address.
+6. **Open scoped post-deployment EVM authorization window** *(dry-run by default; requires `--broadcast`)*:
+   ```bash
+   npx ts-node scripts/open-scoped-evm-window.ts
+   npx ts-node scripts/open-scoped-evm-window.ts --broadcast
+   ```
+7. **Configure timing (`600s` / `3600s`) and `trustedFeeVault` (pre-registration)** *(dry-run by default; requires `OREVEIL_BROADCAST=true`)*:
+   ```powershell
+   npx hardhat run scripts/configure-settler-v2.ts --network diana
+   $env:OREVEIL_BROADCAST="true"; npx hardhat run scripts/configure-settler-v2.ts --network diana
+   ```
+8. **Register sequencer & `10.0 QOR` bond** *(dry-run by default; requires `OREVEIL_BROADCAST=true`)*:
+   ```powershell
+   npx hardhat run scripts/register-sequencer-v2.ts --network diana
+   $env:OREVEIL_BROADCAST="true"; npx hardhat run scripts/register-sequencer-v2.ts --network diana
+   ```
+9. **Run read-only post-deployment verifier** *(read-only; falls back to `OREVEIL_FEE_VAULT` / `OREVEIL_REFUND_ADDRESS` when `OREVEIL_EXPECTED_*` are unset)*:
+   ```bash
+   npx ts-node scripts/verify-settler-v2.ts
+   ```
 
 ---
 

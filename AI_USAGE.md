@@ -45,7 +45,7 @@ To prevent the common failure modes of AI-assisted engineering (e.g., hallucinat
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
 │  │ 1. Conceptual Review (Explain underlying math & Diana network rules)   │ │
 │  │ 2. Implementation Synthesis (Typed Solidity 0.8.24 & TypeScript)        │ │
-│  │ 3. Automated Test Generation (Zero mocks, 100% live RPC assertions)     │ │
+│  │ 3. Dual-Tier Verification (Hardhat negative tests + live Diana RPC)     │ │
 │  │ 4. Staticcall Simulation (Pre-flight rehearsals before gas expenditure) │ │
 │  └───────────────────────────────────┬────────────────────────────────────┘ │
 │                                      │ Code Proposals & Telemetry           │
@@ -60,12 +60,12 @@ To prevent the common failure modes of AI-assisted engineering (e.g., hallucinat
 ```
 
 ### 2.1 Core Operational Guardrails Imposed on the AI
-1. **Zero Mocks Standard (`GEMINI.md §1`)**:
-   Under no circumstances was the AI permitted to author mock contracts, mock precompile shims, or synthetic test doubles. Every test had to execute against live QoreChain Diana Testnet infrastructure (`https://evm-testnet.qore.host`, chain ID `9800`) and real cryptographic libraries (`@qorechain/qoresign`, `@qorechain/sdk`, `@qorechain/pqc`).
-2. **Mandatory Human Escrow & Signing Gate (`GEMINI.md §2`)**:
-   The AI possessed zero wallet private keys and zero custody of funds. The deployer account (`0x7DE7d6CC73002f44A76334392555C9A4dDc0B561`) and Cosmos address (`qor10hnadnrnqqh5ffmrxsuj24wf5nwupdtp0zw8kt`) were maintained solely by Damian and Young Crypton.
-3. **Commit Attribution & Review Gate (`GEMINI.md §3`)**:
-   Autonomous commits were strictly forbidden. Every single commit was explicitly reviewed, approved, and attributed to the respective human author (`--author="youngcrypton <goodyemegbue@gmail.com>"` or `--author="Damian <Oludegbeopemipo@gmail.com>"`).
+1. **Dual-Tier Testing & Real Cryptography Standard (`GEMINI.md §6`)**:
+   All cryptographic operations (`ML-DSA-87`, `ML-KEM-1024`, `ML-DSA-44`, `AES-256-GCM`) execute strictly against real cryptographic libraries (`@qorechain/qoresign`, `@noble/post-quantum`, `@qorechain/sdk`) — never mocked signature or encryption stubs. Local Hardhat mock harnesses (`contracts/test/`) are restricted exclusively to isolated EVM negative-revert unit tests (`chainId: 31337`), while all live network compatibility claims are proven directly against QoreChain Diana Testnet (`https://evm-testnet.qore.host`, `chainId: 9800`) with zero mocks.
+2. **Mandatory Human Escrow & Signing Gate (`GEMINI.md §8`)**:
+   Wallet private keys and live broadcast approvals remain under strict human control (Deployer: `0x7DE7d6CC73002f44A76334392555C9A4dDc0B561` / Cosmos: `qor10hnadnrnqqh5ffmrxsuj24wf5nwupdtp0zw8kt`). Every live transaction requires explicit pre-broadcast parameter disclosure and developer approval.
+3. **Commit Attribution & Review Gate (`GEMINI.md §9`)**:
+   Autonomous commits and pushes are strictly forbidden. Every commit is explicitly reviewed, approved, and attributed to its human author (`youngcrypton <goodyemegbue@gmail.com>` and `Damian1 <Oludegbeopemipo@gmail.com>`).
 4. **Sub-Phase Execution Lifecycle (`GEMINI.md §8`)**:
    Work was strictly partitioned into discrete sub-phases following an incremental engineering loop:
    $$\text{Explain (Mental Model)} \longrightarrow \text{Task Prompt Contract} \longrightarrow \text{Test-Driven Build} \longrightarrow \text{Post-Audit Narrative} \longrightarrow \text{Human Commit Gate}$$
@@ -84,51 +84,44 @@ The collaboration between the human architects and the AI agent covered the enti
   - Calibrated `hardhat.config.ts` and authored `contracts/interfaces/IPQCVerifier.sol` matching precompile `0x0000000000000000000000000000000000000a01`.
   - Authored `test/sdk-connection.test.ts` (10 passing tests) proving live on-chain staticcall verification of 4,627-byte ML-DSA-87 signatures directly on Diana Testnet.
 
-### Phase 1: Settlement Contracts & Merkle Withdrawal Engine
+### Phase 1: Settlement Contracts & Merkle Withdrawal Engine (V1 ➔ V2)
 - **Human Contribution**:
-  - Architected the multi-asset settlement vault (`OreVeilSettler.sol`) supporting native QOR (`address(0)`) and testnet ERC-20 tokens (`fUSD`, `fETH`, `fBTC`).
-  - Designed the 5-dimensional domain-separated Merkle leaf formula to prevent cross-chain and cross-asset replay exploits:
-    $$\text{Leaf} = \text{keccak256}(\text{block.chainid} \parallel \text{withdrawalIndex} \parallel \text{recipient} \parallel \text{assetAddress} \parallel \text{amount})$$
-  - Mandated the critical `returnData.length == 32` guard on line 169 to neutralize EVM empty-return vulnerabilities on uninitialized addresses.
+  - Architected the multi-asset settlement vault (`OreVeilSettler.sol`, active V2 at [`0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0`](https://explore.qore.network/address/0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0)) supporting native QOR (`address(0)`) and whitelisted ERC-20 tokens, block-hash-anchored deposit cutoffs, a `10.0 QOR` slashable sequencer bond, a `600s` fraud challenge window, and a `3,600s` liveness timeout.
+  - Upgraded the withdrawal leaf to a 7-field V2 domain-separated Merkle leaf (`OREVEIL_WITHDRAWAL_V2`, `chainId`, `settlerAddress`, `batchId`, `withdrawalIndex`, `recipient`, `asset`, `amount`) to prevent cross-chain, cross-contract, and cross-asset replay.
+  - Mandated strict `returnData.length == 32` verification on `0x...0a01` (`IPQCVerifier`) and 5-tuple status/PoP checks on `0x...0a02` (`IPQCStatus`).
 - **AI Agent Execution**:
-  - Implemented `contracts/OreVeilSettler.sol` with OpenZeppelin `SafeERC20` and `ReentrancyGuard`.
-  - Authored comprehensive test suites `test/unit/OreVeilSettler.test.ts` and `test/unit/MerkleWithdrawal.test.ts` (20 unit tests) covering valid anchors, forged signatures, monotonic sequence gaps, and double-spend replay rejection.
+  - Implemented V2 `contracts/OreVeilSettler.sol` with on-chain fraud slashing (`challengeBatch` & `challengeStateTransition`), canonical V2 binary DA decoding (`sequencer/batchEncoding.ts`), and SQLite custody accounting (`sequencer/custodyStore.ts`, `sequencer/depositIngestor.ts`).
 
-### Phase 2: Post-Quantum Sealing & FBA Matching Engine
+### Phase 2: 3-Algorithm Post-Quantum Separation, Canonical Inbox & FBA Engine
 - **Human Contribution**:
-  - Designed the discrete-time Frequent Batch Auction (FBA) clearing mechanism with 5-second uniform price epochs to eliminate toxic MEV, front-running, and sandwich attacks.
-  - Selected NIST FIPS 203 (ML-KEM-1024 / Kyber-1024, 1,568-byte ciphertexts) coupled with AES-256-GCM and Additional Authenticated Data (AAD) for client-side envelope sealing.
+  - Designed the discrete-time Frequent Batch Auction (FBA) clearing mechanism with uniform clearing prices ($p^*$) and exact `BigInt` integer pro-rata remainder allocation across 6–18 decimal pairs.
+  - Specified explicit 3-algorithm cryptographic separation: **ML-KEM-1024 + AES-256-GCM** (order confidentiality), **ML-DSA-44 (`qledger-v1`)** (self-authenticating L2 trader order signatures alongside ML-DSA-87 & backward-compatible EIP-712 ECDSA), and **ML-DSA-87** (L1 batch commitments).
 - **AI Agent Execution**:
-  - Implemented `client/orderClient.ts`: Client-side lattice encapsulation and AES-GCM envelope assembly.
-  - Implemented `sequencer/matchingEngine.ts`: Ingests envelopes, decapsulates shared secrets, computes supply/demand curves, derives the Uniform Clearing Price, and builds Sparse Merkle Trees.
-  - Implemented `sequencer/batchSequencer.ts`: Assembles batch commitments and signs using NIST FIPS 204 (ML-DSA-87, 4,627 bytes).
-  - Authored engine test suites (`test/engine/`), verifying 100 random orders cleared at identical prices with zero slippage.
+  - Implemented `client/orderClient.ts` (including dual-source `VerifiedKemContext` and `deriveL2AddressFromMLDSA44`), `sequencer/orderInbox.ts` (canonical pre-batch L2 order inbox), `sequencer/matchingEngine.ts`, and `sequencer/batchSequencer.ts`.
 
-### Phase 3: Live Diana Testnet Broadcast & Merkle Exit Execution
+### Phase 3: Live Diana V2 Lifecycle, QoreX 1.2.5 Guards & Portable Receipts
 - **Human Contribution**:
-  - Funded deployer wallet on Diana Testnet and refreshed Cosmos EVM Authorization Windows (`qor10hnadnrnqqh5ffmrxsuj24wf5nwupdtp0zw8kt`).
-  - Audited pre-flight staticcall simulations and authorized live on-chain broadcasts.
+  - Audited QoreX 1.2.5 `nativeOnly: false` scoped EVM authorization windows, verified staticcall rehearsals, and authorized every live V2 transaction on Diana Testnet.
 - **AI Agent Execution**:
-  - Developed production execution runners: `scripts/live-demo-run.ts` and `scripts/live-withdrawal-run.ts`.
-  - Executed live on-chain broadcast on Diana Testnet with 100% receipt capture:
-    - **Deposit #1**: $1.0\text{ QOR}$ mined in Block `#10494578` ([`0x78082f34...`](https://explore.qore.network/tx/0x78082f34688d43bab5edfb6e92f246d44ae5bf76dee36908e6668cd65eebfbaf)).
-    - **Batch #2 Settlement**: 4,627-byte ML-DSA-87 signature verified on-chain via precompile `0x...0a01`, anchoring state and withdrawal roots in Block `#10494583` ([`0x1c2f661c...`](https://explore.qore.network/tx/0x1c2f661c67a2bd1cc46e7ba7ffb68bf8086a5ac527e6fecc135c9f38d9150539)).
-    - **Trustless Merkle Withdrawal**: $1.0\text{ QOR}$ egressed to recipient in Block `#10494588` ([`0xad360100...`](https://explore.qore.network/tx/0xad360100c3257eeba220a18528f33cee7f604d1e14f3acd8f7d172acbdffb15f)).
-    - **Replay Protection Audit**: Second submission strictly reverted with `WithdrawalAlreadyProcessed()`.
-  - Appended verified proofs and canonical explorer links to [`EVIDENCE.md`](EVIDENCE.md).
+  - Implemented `scripts/lib/safetyGuards.ts`, `scripts/lib/deploymentGuards.ts`, `scripts/live-v2-lifecycle.ts`, `scripts/verify-settler-v2.ts`, and `scripts/verify-settlement-receipt.ts`.
+  - Executed and verified the complete live V2 lifecycle on `0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0`:
+    - **V2 Deployment (`#10845301`):** [`0x0aaccde6...`](https://explore.qore.network/tx/0x0aaccde6140f23f4004b518cd5a78df087859b96d84af3886dd9027ff7d3e45f), **Scoped EVM Window (`#10848748`):** [`790583A8...`](https://explore.qore.network/tx/790583A8FC691F450295D21DCE27A6965A87CF5DB5539556A602C6635106AA17), **Timing `600s/3600s` (`#10849471`):** [`0x96cd7550...`](https://explore.qore.network/tx/0x96cd75500fb0b0c7d56b606f7f8f91e19b42977ce4a8b42524578c2849c4c094), **Fee Vault (`#10849473`):** [`0xc152b5d2...`](https://explore.qore.network/tx/0xc152b5d21d57b1e03751e3eb2c18006b9694efabaa267eab479b4e779fa0a68a), **Sequencer Registration + `10.0 QOR` Bond (`#10849785`):** [`0xd8f68226...`](https://explore.qore.network/tx/0xd8f6822619f528c2de0d7b721f94b1c7f343dde3d311c4cf272422eea7c9dc92).
+    - **Live V2 Deposit `#1` (`0.02 QOR`, `#10862493`):** [`0x9e07a7b7...`](https://explore.qore.network/tx/0x9e07a7b75ac81386ff1a28fc960f8c71ae981462395765afe5c22846cdada7d9).
+    - **Live V2 Batch `#1` `settleBatch` (`4,627`B ML-DSA-87 via `0x...0a01`, `143`B V2 DA, `#10862739`):** [`0x5b691f9e...`](https://explore.qore.network/tx/0x5b691f9e7bd802318b4abc22e5dcfe7a0407bb1986670b699be2be4e1c9a074b).
+    - **Live V2 7-Field Merkle Withdrawal (`0.01 QOR` after `720s >= 600s` wait, `#10863245`):** [`0x142b21df...`](https://explore.qore.network/tx/0x142b21df215894bbd0e6cb53fa3543e1c537407bef8e9b933b7695464b5b1bdc), with replay rejected via `WithdrawalAlreadyProcessed()` and exact `10.01 QOR` custody balance conserved.
+    - *(Archived V1 receipts at `0xc6dCB457...` remain preserved in [`EVIDENCE.md`](EVIDENCE.md).)*
 
 ### Ecosystem Milestones: Badges, CBOM & MCP Integration
-- **Cosmos AMM Pool Swap**: Authored `scripts/claim-swap-badge.ts` using `@qorechain/sdk` `amm.swapExactIn`, executing an on-chain swap in Diana Pool #2 (Block `#10484670`, Tx: [`660C8D14...`](https://explore.qore.network/tx/660C8D14A29D97358C235DBEB1BC2BE7FDCDACE25FD0E3B03A2101A585B8D415)) to unlock the 4th Ship Weeks badge.
-- **CycloneDX 1.6 CBOM**: Authored `scripts/generate-cbom.ts` using `@qorechain/qorescan` to generate `cbom.json`, cataloging all post-quantum primitives for supply chain verification.
-- **Model Context Protocol (MCP)**: Implemented `mcp/oreveil-server.ts` using `@qorechain/mcp` and `@qorechain/qore-cli`, exposing rollup status and Merkle proof tools for AI agents.
+- **Cosmos AMM Pool Swap**: Authored `scripts/claim-swap-badge.ts` using `@qorechain/sdk` `amm.swapExactIn`, executing an on-chain swap in Diana Pool #2 (Block `#10484670`, Tx: [`660C8D14...`](https://explore.qore.network/tx/660C8D14A29D97358C235DBEB1BC2BE7FDCDACE25FD0E3B03A2101A585B8D415)).
+- **Sequencer KEM Registry**: Registered the `1,568`-byte ML-KEM-1024 public key on Cosmos (`#10372805`, Tx: [`767C5941...`](https://explore.qore.network/tx/767C59413D80DA843CC11C2D81164267E0993625B93E70EAFF7D8BA21A4961B5)).
+- **CycloneDX 1.6 CBOM**: Authored `scripts/generate-cbom.ts` via `@qorechain/qorescan` producing `cbom.json` across ML-DSA-87, ML-KEM-1024, ML-DSA-44 (`qledger-v1`), SHAKE-256, AES-256-GCM, and Keccak-256.
+- **Model Context Protocol (MCP)**: Implemented `mcp/oreveil-server.ts` targeting active Diana V2 (`0x20451C81...`).
 
-### Phase 4: Watchtower Sentinel & Formal Threat Model
-- **Watchtower Replay Sentinel (`watchtower/watcher.ts`)**:
-  - Implemented an autonomous, non-custodial daemon that listens to Diana L1 `BatchSettled` events, replays state transitions from genesis, and asserts root convergence.
-  - Authored `test/unit/Watchtower.test.ts` (17/17 passing tests), proving that simulated fraudulent roots (`0xdeadbeef`) are immediately caught and flagged as `DIVERGENT`.
+### Phase 4: CometBFT + MPT + SQLite Watchtower & Formal Threat Model
+- **Autonomous Watchtower (`watchtower/watcher.ts` & `watchtower/autoChallenger.ts`)**:
+  - Verifies CometBFT `+2/3` validator quorum (`deployments/comet-checkpoint.json`), 760-block `parentHash` continuity, EVM receipt MPT proofs, independent SQLite `wt_*` custody replay, Diana v3.2.9 `pqc_evm_window_used` alerts, and durable `SIGNED_OUTBOX` fraud challenges. Live audit across `#10862490..#10863250` returned `HEALTHY_AND_VERIFIED` (`0` divergence).
 - **Formal Threat Model (`THREAT_MODEL.md`)**:
-  - Formulated the mathematical proof demonstrating that Shor's algorithm ($O((\log N)^3)$) recovery of the deployer's ECDSA private key cannot alter rollup state without the 4,627-byte ML-DSA-87 signature.
-  - Documented precompile return guards, MEV elimination, and trustless Merkle exit invariants.
+  - Documents quantum resistance boundaries, precompile return-length guards, QoreX 1.2.5 window/key-rotation operational safeguards, FBA MEV scope, and trustless withdrawal invariants.
 
 ---
 
@@ -138,10 +131,10 @@ The effectiveness of this human-directed AI methodology is evidenced by concrete
 
 | Engineering Dimension | Metric / Evidence | Verification Standard |
 | :--- | :---: | :--- |
-| **Total Automated Tests** | **286 / 286 Passing** (0 Failures) | `npm test` across 15+ test suites (Mocha/Chai) |
-| **Execution Environment** | **100% Live Diana Testnet** | Real RPC (`9800`) & Cosmos REST; **Zero Mocks** |
-| **Cryptographic Standards** | NIST FIPS 204 & FIPS 203 | Verified via on-chain Precompile `0x...0a01` |
-| **On-Chain Transactions Mined** | **4 Live Verified Transactions** | Block `#10438858`, `#10484670`, `#10494578`, `#10494583`, `#10494588` |
+| **Active V2 Automated Tests** | **478 / 478 Passing** (0 Failures) | 25 active V2 Mocha/Chai suites (`npx tsc --noEmit` = 0) |
+| **Testing Architecture** | **Dual-Tier (Hardhat + Live Diana)** | Real PQC libs everywhere; zero mocks on live Diana (`chainId: 9800`) |
+| **Cryptographic Standards** | NIST FIPS 204 (ML-DSA-87/44) & FIPS 203 (ML-KEM-1024) | Verified via live Diana precompiles `0x...0a01` & `0x...0a02` |
+| **Live Diana V2 Proofs** | **8 Mined V2 Txs + Watchtower Audit** | `0x20451C81...` (`#10845301` ➔ `#10863245`), `9/9` verifier & receipt checks |
 | **Supply Chain Security** | CycloneDX 1.6 CBOM | Automated audit via `@qorechain/qorescan` (`cbom.json`) |
 | **AI Tooling Extension** | Official MCP Server | Implemented via `@qorechain/mcp` (`mcp/oreveil-server.ts`) |
 
@@ -190,20 +183,23 @@ The development of OreVeil demonstrates how human domain expertise in post-quant
 ### How Jurors Can Verify This Work
 Hackathon jurors can independently verify the entire AI-native build using standard repository commands:
 
-1. **Verify Full Automated Test Suite (286 Passing Tests)**:
+1. **Verify Live Diana V2 Deployment & Portable Settlement Receipt (Zero Gas)**:
    ```bash
-   npm test
+   npx ts-node scripts/verify-settler-v2.ts
+   npx ts-node scripts/verify-settlement-receipt.ts deployments/receipt-v2-batch1.json
+   npx ts-node scripts/verify-settlement-receipt.ts deployments/receipt-v2-batch1.json --offline
    ```
-2. **Inspect Independent Watchtower Replay**:
+2. **Run Local V2 Acceptance & Hardening Suites (`478` Passing Across 25 Active Suites)**:
    ```bash
-   npm run watchtower
+   npm run test:acceptance
    ```
-3. **Inspect the Model Context Protocol (MCP) Server**:
+3. **Inspect Independent Watchtower Single-Pass Replay**:
+   ```bash
+   npx ts-node --files watchtower/watcher.ts --once
+   ```
+4. **Inspect the Model Context Protocol (MCP) Server & CycloneDX 1.6 CBOM**:
    ```bash
    npm run mcp:server
-   ```
-4. **Inspect the Cryptographic Bill of Materials (CBOM)**:
-   ```bash
    npm run audit:cbom
    ```
 5. **Inspect Live On-Chain Proofs**:
