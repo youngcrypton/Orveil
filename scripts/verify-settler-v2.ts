@@ -2,6 +2,8 @@ import "dotenv/config";
 import { ethers } from "ethers";
 import * as fs from "fs";
 import * as path from "path";
+import { evmToQor } from "@qorechain/sdk";
+import { validateQoreChainKemRecord, QoreChainKemKeyResponse } from "../client/orderClient";
 import {
   EXPECTED_V2_CHALLENGE_WINDOW,
   EXPECTED_V2_LIVENESS_TIMEOUT,
@@ -11,12 +13,97 @@ import {
   formatPostDeploymentReport
 } from "./lib/deploymentGuards";
 
+const DEFAULT_COSMOS_REST = "https://api-testnet.qore.host";
+
+/**
+ * Resolves the expected ML-DSA-87 public-key hash from either a local operator key file
+ * or the committed public settlement receipt artifact (`deployments/receipt-v2-batch1.json`),
+ * allowing zero-key read-only verification on a fresh repository clone.
+ */
+function resolveExpectedDsaKeyHash(deploymentsDir: string, forcePublicOnly: boolean): {
+  hash?: string;
+  source: string;
+} {
+  const dsaKeyPath =
+    process.env.OREVEIL_SEQUENCER_KEY_PATH?.trim() ||
+    path.join(deploymentsDir, "account-pqc-key.json");
+
+  if (!forcePublicOnly && fs.existsSync(dsaKeyPath)) {
+    const dsaJson = JSON.parse(fs.readFileSync(dsaKeyPath, "utf8"));
+    if (!dsaJson.publicKey) {
+      throw new Error(`Invalid ML-DSA-87 key file at ${dsaKeyPath}: missing publicKey`);
+    }
+    return {
+      hash: ethers.keccak256(Buffer.from(String(dsaJson.publicKey).replace(/^0x/, ""), "hex")),
+      source: `local key file (${path.basename(dsaKeyPath)})`
+    };
+  }
+
+  const receiptPath = path.join(deploymentsDir, "receipt-v2-batch1.json");
+  if (fs.existsSync(receiptPath)) {
+    const receiptJson = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+    if (receiptJson.sequencerPublicKeyHash) {
+      return {
+        hash: String(receiptJson.sequencerPublicKeyHash),
+        source: "public receipt artifact (deployments/receipt-v2-batch1.json)"
+      };
+    }
+  }
+
+  return { hash: undefined, source: "on-chain 0x...0a02 parity only" };
+}
+
+/**
+ * Resolves the expected ML-KEM-1024 public-key hash from either a local operator key file
+ * or the live QoreChain Cosmos KEM registry (`/qorechain/pqc/v1/kem/{qorAddr}`).
+ */
+async function resolveExpectedKemKeyHash(
+  deploymentsDir: string,
+  deployerEvmAddress: string,
+  forcePublicOnly: boolean
+): Promise<{ hash?: string; source: string }> {
+  const kemKeyPath = path.join(deploymentsDir, "sequencer-kem-key.json");
+  if (!forcePublicOnly && fs.existsSync(kemKeyPath)) {
+    const kemJson = JSON.parse(fs.readFileSync(kemKeyPath, "utf8"));
+    if (!kemJson.publicKey) {
+      throw new Error(`Invalid ML-KEM-1024 key file at ${kemKeyPath}: missing publicKey`);
+    }
+    return {
+      hash: ethers.keccak256(Buffer.from(String(kemJson.publicKey).replace(/^0x/, ""), "hex")),
+      source: `local key file (${path.basename(kemKeyPath)})`
+    };
+  }
+
+  try {
+    const cosmosRest = (process.env.COSMOS_REST_URL || process.env.DIANA_COSMOS_REST || DEFAULT_COSMOS_REST).replace(
+      /\/+$/,
+      ""
+    );
+    const qorAddr = evmToQor(deployerEvmAddress);
+    const res = await fetch(`${cosmosRest}/qorechain/pqc/v1/kem/${qorAddr}`);
+    if (res.ok) {
+      const payload = (await res.json()) as QoreChainKemKeyResponse;
+      const pubBytes = validateQoreChainKemRecord(payload, qorAddr);
+      return {
+        hash: ethers.keccak256(pubBytes),
+        source: `live Diana Cosmos KEM registry (${qorAddr})`
+      };
+    }
+  } catch {
+    // Fall through to non-zero on-chain check if Cosmos REST is temporarily unreachable
+  }
+
+  return { hash: undefined, source: "on-chain non-zero commitment check" };
+}
+
 /**
  * Read-only post-deployment verification script for OreVeil V2 on Diana Testnet.
- * Performs zero state-mutating calls or transactions.
+ * Performs zero state-mutating calls or transactions and requires zero private keys.
  */
 async function main() {
-  const artifactPath = path.join(__dirname, "..", "deployments", V2_DEPLOYMENT_FILENAME);
+  const forcePublicOnly = process.argv.includes("--public-only");
+  const deploymentsDir = path.join(__dirname, "..", "deployments");
+  const artifactPath = path.join(deploymentsDir, V2_DEPLOYMENT_FILENAME);
   if (!fs.existsSync(artifactPath)) {
     throw new Error(
       `Cannot verify V2 deployment: ${artifactPath} does not exist yet.`
@@ -31,10 +118,11 @@ async function main() {
     throw new Error(`Invalid deployment metadata at ${artifactPath}: missing deployerAddress`);
   }
 
-  const dsaKeyPath =
-    process.env.OREVEIL_SEQUENCER_KEY_PATH?.trim() ||
-    path.join(__dirname, "..", "deployments", "account-pqc-key.json");
-  const kemKeyPath = path.join(__dirname, "..", "deployments", "sequencer-kem-key.json");
+  const dsaResolved = resolveExpectedDsaKeyHash(deploymentsDir, forcePublicOnly);
+  const kemResolved = await resolveExpectedKemKeyHash(deploymentsDir, deployment.deployerAddress, forcePublicOnly);
+  console.log(`ML-DSA-87 hash source : ${dsaResolved.source}`);
+  console.log(`ML-KEM-1024 hash source: ${kemResolved.source}`);
+
   const settlerJsonPath = path.join(
     __dirname,
     "..",
@@ -42,28 +130,6 @@ async function main() {
     "contracts",
     "OreVeilSettler.sol",
     "OreVeilSettler.json"
-  );
-
-  if (!fs.existsSync(dsaKeyPath)) {
-    throw new Error(`Missing required ML-DSA-87 key file at ${dsaKeyPath}`);
-  }
-  const dsaJson = JSON.parse(fs.readFileSync(dsaKeyPath, "utf8"));
-  if (!dsaJson.publicKey) {
-    throw new Error(`Invalid ML-DSA-87 key file at ${dsaKeyPath}: missing publicKey`);
-  }
-  const expectedDsaKeyHash = ethers.keccak256(
-    Buffer.from(String(dsaJson.publicKey).replace(/^0x/, ""), "hex")
-  );
-
-  if (!fs.existsSync(kemKeyPath)) {
-    throw new Error(`Missing required ML-KEM-1024 key file at ${kemKeyPath}`);
-  }
-  const kemJson = JSON.parse(fs.readFileSync(kemKeyPath, "utf8"));
-  if (!kemJson.publicKey) {
-    throw new Error(`Invalid ML-KEM-1024 key file at ${kemKeyPath}: missing publicKey`);
-  }
-  const expectedKemKeyHash = ethers.keccak256(
-    Buffer.from(String(kemJson.publicKey).replace(/^0x/, ""), "hex")
   );
 
   if (!fs.existsSync(settlerJsonPath)) {
@@ -111,8 +177,8 @@ async function main() {
     expectedRefundAddress,
     expectedChallengeWindow,
     expectedLivenessTimeout,
-    expectedDsaKeyHash,
-    expectedKemKeyHash,
+    expectedDsaKeyHash: dsaResolved.hash,
+    expectedKemKeyHash: kemResolved.hash,
     requireActiveSequencer: true,
     checkPqcPrecompile: true
   });

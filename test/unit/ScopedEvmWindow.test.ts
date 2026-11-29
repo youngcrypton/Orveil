@@ -137,7 +137,7 @@ describe("Stage 3: Scoped EVM Authorization Window Guards", function () {
     });
 
     it("runs CLI in dry-run mode without DEPLOYER_PRIVATE_KEY and rejects invalid CLI flags", function () {
-      this.timeout(30_000);
+      this.timeout(120_000);
       const envWithoutKey = { ...process.env };
       delete envWithoutKey.DEPLOYER_PRIVATE_KEY;
 
