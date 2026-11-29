@@ -135,16 +135,16 @@ describe("Sub-Phase 4.0 Milestone C: Model Context Protocol (MCP) Server Integra
   // Dimension 4: oreveil_verify_withdrawal_proof Validation
   // ==========================================================================
   describe("Dimension 4: oreveil_verify_withdrawal_proof Validation", () => {
-    it("D4-1: should compute domain-separated leaf matching Solidity keccak256(abi.encodePacked(...))", async () => {
+    it("D4-1: should compute V2 7-field domain-separated leaf matching Solidity keccak256(abi.encode(...))", async () => {
       const recipient = "0x7DE7d6CC73002f44A76334392555C9A4dDc0B561";
       const asset = ethers.ZeroAddress;
       const amount = "1000000";
       const index = 0;
 
       const expectedLeaf = ethers.keccak256(
-        ethers.solidityPacked(
-          ["uint256", "uint256", "address", "address", "uint256"],
-          [DIANA_CHAIN_ID, index, recipient, asset, BigInt(amount)]
+        ethers.AbiCoder.defaultAbiCoder().encode(
+          ["uint256", "address", "uint256", "uint256", "address", "address", "uint256"],
+          [DIANA_CHAIN_ID, SETTLER_CONTRACT_ADDRESS, 1n, BigInt(index), recipient, asset, BigInt(amount)]
         )
       );
 
@@ -266,6 +266,107 @@ describe("Sub-Phase 4.0 Milestone C: Model Context Protocol (MCP) Server Integra
 
       expect(response.jsonrpc).to.equal("2.0");
       expect(response.error.code).to.equal(-32600);
+    });
+  });
+
+  describe("D5-6: Explicit V1 vs V2 Target & Withdrawal Leaf Isolation", () => {
+    it("resolves V1_READONLY and V2_ACTIVE targets explicitly and fails closed on unknown versions or missing V2 address", async () => {
+      const { resolveMcpSettlerTarget, SETTLER_V1_ADDRESS } = await import("../../mcp/oreveil-server");
+
+      const v1 = resolveMcpSettlerTarget({ contractVersion: "V1_READONLY" });
+      expect(v1.contractVersion).to.equal("V1_READONLY");
+      expect(v1.settlerAddress).to.equal(SETTLER_V1_ADDRESS);
+
+      const v2Addr = "0x1111111111111111111111111111111111111111";
+      const v2 = resolveMcpSettlerTarget({ contractVersion: "V2_ACTIVE", settlerAddress: v2Addr });
+      expect(v2.contractVersion).to.equal("V2_ACTIVE");
+      expect(v2.settlerAddress).to.equal(v2Addr);
+
+      expect(() =>
+        resolveMcpSettlerTarget({ contractVersion: "V2_ACTIVE", settlerAddress: SETTLER_V1_ADDRESS })
+      ).to.throw();
+      expect(() =>
+        resolveMcpSettlerTarget({ contractVersion: "UNKNOWN_VERSION" as any })
+      ).to.throw();
+    });
+
+    it("computes V1 5-field vs V2 7-field withdrawal leaves based on explicit contractVersion", async () => {
+      const { ethers } = await import("hardhat");
+      const { handleVerifyWithdrawalProof, SETTLER_V1_ADDRESS } = await import("../../mcp/oreveil-server");
+
+      const v2Settler = "0x2222222222222222222222222222222222222222";
+      const recipient = "0x3333333333333333333333333333333333333333";
+      const asset = ethers.ZeroAddress;
+      const amount = "1000000000000000000";
+
+      const expectedV1Leaf = ethers.solidityPackedKeccak256(
+        ["uint256", "uint256", "address", "address", "uint256"],
+        [1, 0, recipient, asset, amount]
+      );
+      const expectedV2Leaf = ethers.keccak256(
+        ethers.AbiCoder.defaultAbiCoder().encode(
+          ["uint256", "address", "uint256", "uint256", "address", "address", "uint256"],
+          [9800, v2Settler, 1, 0, recipient, asset, amount]
+        )
+      );
+
+      const iface = new ethers.Interface([
+        "function latestBatchId() view returns (uint256)",
+        "function batchWithdrawalRoots(uint256) view returns (bytes32)",
+        "function executedWithdrawals(bytes32) view returns (bool)"
+      ]);
+
+      const makeMockProvider = (expectedRoot: string) =>
+        ({
+          call: async (tx: { data?: string }) => {
+            const data = tx.data || "0x";
+            if (data.startsWith(iface.getFunction("latestBatchId")!.selector)) {
+              return iface.encodeFunctionResult("latestBatchId", [1n]);
+            }
+            if (data.startsWith(iface.getFunction("batchWithdrawalRoots")!.selector)) {
+              return iface.encodeFunctionResult("batchWithdrawalRoots", [expectedRoot]);
+            }
+            if (data.startsWith(iface.getFunction("executedWithdrawals")!.selector)) {
+              return iface.encodeFunctionResult("executedWithdrawals", [false]);
+            }
+            return "0x";
+          }
+        }) as any;
+
+      const v1Res = await handleVerifyWithdrawalProof(
+        {
+          contractVersion: "V1_READONLY",
+          settlerAddress: SETTLER_V1_ADDRESS,
+          batchId: 1,
+          withdrawalIndex: 0,
+          recipient,
+          assetAddress: asset,
+          amount,
+          merkleProof: []
+        },
+        makeMockProvider(expectedV1Leaf)
+      );
+      expect(v1Res.leaf).to.equal(expectedV1Leaf);
+      expect(v1Res.isValidProof).to.equal(true);
+      expect(v1Res.executionReadiness).to.equal("READY_FOR_EXECUTION");
+
+      const v2Res = await handleVerifyWithdrawalProof(
+        {
+          contractVersion: "V2_ACTIVE",
+          settlerAddress: v2Settler,
+          batchId: 1,
+          withdrawalIndex: 0,
+          recipient,
+          assetAddress: asset,
+          amount,
+          merkleProof: []
+        },
+        makeMockProvider(expectedV2Leaf)
+      );
+      expect(v2Res.leaf).to.equal(expectedV2Leaf);
+      expect(v2Res.leaf).to.not.equal(expectedV1Leaf);
+      expect(v2Res.isValidProof).to.equal(true);
+      expect(v2Res.executionReadiness).to.equal("READY_FOR_EXECUTION");
     });
   });
 });

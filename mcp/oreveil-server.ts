@@ -9,6 +9,8 @@
 
 import { ethers } from "ethers";
 import * as dotenv from "dotenv";
+import * as fs from "fs";
+import * as path from "path";
 import * as readline from "readline";
 
 dotenv.config();
@@ -20,9 +22,13 @@ dotenv.config();
 export const DIANA_EVM_RPC = process.env.DIANA_EVM_RPC || "https://evm-testnet.qore.host";
 export const DIANA_CHAIN_ID = 9800;
 export const DIANA_COSMOS_REST = process.env.DIANA_COSMOS_REST || "https://api-testnet.qore.host";
-export const SETTLER_CONTRACT_ADDRESS = "0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44";
+export const SETTLER_V1_ADDRESS = "0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44";
+export const SETTLER_V2_ADDRESS = "0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0";
+export const SETTLER_CONTRACT_ADDRESS = SETTLER_V1_ADDRESS;
 export const PQC_PRECOMPILE_ADDRESS = "0x0000000000000000000000000000000000000a01";
 export const PQC_STATUS_PRECOMPILE_ADDRESS = "0x0000000000000000000000000000000000000a02";
+
+export type McpContractVersion = "V1_READONLY" | "V2_ACTIVE";
 
 export const SETTLER_MINIMAL_ABI = [
   "function latestBatchId() external view returns (uint256)",
@@ -31,6 +37,67 @@ export const SETTLER_MINIMAL_ABI = [
   "function batchStateRoots(uint256) external view returns (bytes32)",
   "function executedWithdrawals(bytes32) external view returns (bool)"
 ];
+
+export const SETTLER_V2_ABI = [
+  ...SETTLER_MINIMAL_ABI,
+  "function batchChallenged(uint256) external view returns (bool)",
+  "function challengeWindow() external view returns (uint256)",
+  "function trustedFeeVault() external view returns (address)",
+  "function MAX_CHALLENGEABLE_ACCOUNTS() external view returns (uint32)"
+];
+
+export function resolveMcpSettlerTarget(opts?: {
+  contractVersion?: McpContractVersion;
+  settlerAddress?: string;
+}): { contractVersion: McpContractVersion; settlerAddress: string; abi: string[] } {
+  const rawVer = opts?.contractVersion ?? (process.env.OREVEIL_CONTRACT_VERSION as McpContractVersion | undefined);
+  if (rawVer !== undefined && rawVer !== "V1_READONLY" && rawVer !== "V2_ACTIVE") {
+    throw new Error(`resolveMcpSettlerTarget: unsupported contractVersion "${String(rawVer)}"`);
+  }
+  const v2Addr = process.env.OREVEIL_V2_SETTLER_ADDRESS?.trim();
+  if (opts?.settlerAddress) {
+    const addr = ethers.getAddress(opts.settlerAddress);
+    if (rawVer === "V2_ACTIVE" && addr.toLowerCase() === SETTLER_V1_ADDRESS.toLowerCase()) {
+      throw new Error(
+        `resolveMcpSettlerTarget: V2_ACTIVE cannot target historical V1 settler ${SETTLER_V1_ADDRESS}`
+      );
+    }
+    const inferred: McpContractVersion =
+      rawVer ?? (addr.toLowerCase() === SETTLER_V1_ADDRESS.toLowerCase() ? "V1_READONLY" : "V2_ACTIVE");
+    return {
+      contractVersion: inferred,
+      settlerAddress: addr,
+      abi: inferred === "V2_ACTIVE" ? SETTLER_V2_ABI : SETTLER_MINIMAL_ABI
+    };
+  }
+  if (rawVer === "V2_ACTIVE") {
+    let resolvedV2 = v2Addr;
+    if (!resolvedV2) {
+      const v2MetaPath = path.join(process.cwd(), "deployments", "diana-v2.json");
+      if (fs.existsSync(v2MetaPath)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(v2MetaPath, "utf8"));
+          if (parsed?.contractAddress && ethers.isAddress(parsed.contractAddress)) {
+            resolvedV2 = parsed.contractAddress;
+          }
+        } catch {
+          // ignore malformed file and fail closed below
+        }
+      }
+    }
+    if (!resolvedV2 || !ethers.isAddress(resolvedV2)) {
+      throw new Error(
+        "resolveMcpSettlerTarget: V2_ACTIVE requested but OREVEIL_V2_SETTLER_ADDRESS is not configured"
+      );
+    }
+    return { contractVersion: "V2_ACTIVE", settlerAddress: ethers.getAddress(resolvedV2), abi: SETTLER_V2_ABI };
+  }
+  return {
+    contractVersion: "V1_READONLY",
+    settlerAddress: SETTLER_V1_ADDRESS,
+    abi: SETTLER_MINIMAL_ABI
+  };
+}
 
 // ============================================================================
 // MCP TOOL DEFINITIONS (Model Context Protocol Schema)
@@ -122,16 +189,20 @@ export function getMcpToolDefinitions(): McpToolDefinition[] {
 // TOOL HANDLERS (Live Diana Integration)
 // ============================================================================
 
-export async function handleGetRollupStatus(customProvider?: ethers.Provider): Promise<any> {
+export async function handleGetRollupStatus(
+  customProvider?: ethers.Provider,
+  opts?: { contractVersion?: McpContractVersion; settlerAddress?: string }
+): Promise<any> {
   const provider = customProvider || new ethers.JsonRpcProvider(DIANA_EVM_RPC, DIANA_CHAIN_ID);
+  const target = resolveMcpSettlerTarget(opts);
   const blockNumber = await provider.getBlockNumber();
   const block = await provider.getBlock(blockNumber);
-  const settler = new ethers.Contract(SETTLER_CONTRACT_ADDRESS, SETTLER_MINIMAL_ABI, provider);
+  const settler = new ethers.Contract(target.settlerAddress, target.abi, provider);
 
   const [latestBatchId, latestStateRoot, vaultQorBalanceWei] = await Promise.all([
     settler.latestBatchId(),
     settler.latestStateRoot(),
-    provider.getBalance(SETTLER_CONTRACT_ADDRESS)
+    provider.getBalance(target.settlerAddress)
   ]);
 
   const pldtCode = await provider.getCode(PQC_PRECOMPILE_ADDRESS);
@@ -139,7 +210,8 @@ export async function handleGetRollupStatus(customProvider?: ethers.Provider): P
   return {
     network: "QoreChain Diana Testnet",
     chainId: DIANA_CHAIN_ID,
-    settlerContract: SETTLER_CONTRACT_ADDRESS,
+    contractVersion: target.contractVersion,
+    settlerContract: target.settlerAddress,
     latestBatchId: Number(latestBatchId),
     latestStateRoot: latestStateRoot,
     vaultBalanceWei: vaultQorBalanceWei.toString(),
@@ -166,24 +238,37 @@ export async function handleVerifyWithdrawalProof(
     assetAddress: string;
     amount: string;
     merkleProof: string[];
+    settlerAddress?: string;
+    contractVersion?: McpContractVersion;
   },
   customProvider?: ethers.Provider
 ): Promise<any> {
   const provider = customProvider || new ethers.JsonRpcProvider(DIANA_EVM_RPC, DIANA_CHAIN_ID);
-  const settler = new ethers.Contract(SETTLER_CONTRACT_ADDRESS, SETTLER_MINIMAL_ABI, provider);
+  const target = resolveMcpSettlerTarget({
+    contractVersion: args.contractVersion,
+    settlerAddress: args.settlerAddress
+  });
+  const settlerAddr = target.settlerAddress;
+  const settler = new ethers.Contract(settlerAddr, target.abi, provider);
 
   const recipient = ethers.getAddress(args.recipient);
-  const assetAddress = args.assetAddress === ethers.ZeroAddress 
-    ? ethers.ZeroAddress 
+  const assetAddress = args.assetAddress === ethers.ZeroAddress
+    ? ethers.ZeroAddress
     : ethers.getAddress(args.assetAddress);
 
-  // Domain-separated leaf serialization matching OreVeilSettler.sol
-  const leaf = ethers.keccak256(
-    ethers.solidityPacked(
-      ["uint256", "uint256", "address", "address", "uint256"],
-      [DIANA_CHAIN_ID, args.withdrawalIndex, recipient, assetAddress, BigInt(args.amount)]
-    )
-  );
+  // V2 7-field domain-separated leaf serialization (or V1 5-field when V1_READONLY is explicitly selected via contractVersion)
+  const leaf =
+    args.contractVersion === "V1_READONLY"
+      ? ethers.solidityPackedKeccak256(
+          ["uint256", "uint256", "address", "address", "uint256"],
+          [BigInt(args.batchId), BigInt(args.withdrawalIndex), recipient, assetAddress, BigInt(args.amount)]
+        )
+      : ethers.keccak256(
+          ethers.AbiCoder.defaultAbiCoder().encode(
+            ["uint256", "address", "uint256", "uint256", "address", "address", "uint256"],
+            [DIANA_CHAIN_ID, settlerAddr, BigInt(args.batchId), BigInt(args.withdrawalIndex), recipient, assetAddress, BigInt(args.amount)]
+          )
+        );
 
   // Fetch batch withdrawal root on Layer 1
   let onChainWithdrawalRoot = ethers.ZeroHash;
