@@ -9,10 +9,14 @@ import {
 } from "../../scripts/lib/fuzzChaosEngine";
 import {
   calculateUniformClearingPrice,
-  allocateFills
+  allocateFills,
+  registerTokenDecimals
 } from "../../sequencer/matchingEngine";
 
 describe("Sub-Phase 5.1: High-Volume FBA Fuzzing & Cryptographic Chaos Engine", () => {
+  before(() => {
+    registerTokenDecimals("0x5FbDB2315678afecb367f032d93F642f64180aa3", 18);
+  });
   describe("Dimension 1: 500-Order FBA Fuzz Gauntlet", () => {
     it("should generate 500 randomized valid orders with deterministic seed", () => {
       const orders = generateFuzzOrders({ count: 500, seed: 12345 });
@@ -106,7 +110,7 @@ describe("Sub-Phase 5.1: High-Volume FBA Fuzzing & Cryptographic Chaos Engine", 
           baseToken: ethers.ZeroAddress,
           quoteToken: "0x5FbDB2315678afecb367f032d93F642f64180aa3",
           side: "BUY" as const,
-          amount: ethers.parseUnits("5", 6),
+          amount: ethers.parseUnits("5", 18),
           limitPrice: ethers.parseEther("1.0"), // Bid at 1.0
           nonce: 1,
           expiryBlock: 12_000_000
@@ -116,7 +120,7 @@ describe("Sub-Phase 5.1: High-Volume FBA Fuzzing & Cryptographic Chaos Engine", 
           baseToken: ethers.ZeroAddress,
           quoteToken: "0x5FbDB2315678afecb367f032d93F642f64180aa3",
           side: "SELL" as const,
-          amount: ethers.parseUnits("5", 6),
+          amount: ethers.parseUnits("5", 18),
           limitPrice: ethers.parseEther("2.0"), // Ask at 2.0
           nonce: 2,
           expiryBlock: 12_000_000
