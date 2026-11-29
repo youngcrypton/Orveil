@@ -10,6 +10,13 @@ import {
 } from "@qorechain/qoresign";
 import { BatchExecutionResult } from "./matchingEngine";
 import { OreVeilSettler } from "../typechain-types";
+import {
+  encodeBatchDA,
+  decodeBatchDA,
+  createCanonicalEmptyBatchPayload,
+  computeCanonicalDataHash,
+  DEFAULT_EMPTY_FEE_VAULT
+} from "./batchEncoding";
 
 export const DIANA_CHAIN_ID = 9800;
 export const DIANA_MIN_GAS_FLOOR = 100_000_000_000n; // 0.1 uqor (10^11 wei)
@@ -20,6 +27,8 @@ export interface BatchCommitmentPayload {
   newStateRoot: string;
   withdrawalRoot: string;
   dataHash: string;
+  daPayload?: string; // 0x prefixed hex string of DA calldata
+  settlerAddress?: string;
   commitmentHash: string;
   signature: string; // 0x prefixed hex (4627 bytes -> 9254 hex chars + 2)
   chainId: number;
@@ -80,26 +89,62 @@ export class BatchSequencer {
   }
 
   /**
-   * Compute the domain-separated batch commitment digest.
-   * Matches OreVeilSettler.sol line 147:
-   * keccak256(abi.encodePacked(block.chainid, batchId, prevStateRoot, newStateRoot, withdrawalRoot, dataHash))
+   * Compute the domain-separated V2 batch commitment digest.
+   * Matches OreVeilSettler.sol:
+   * keccak256(abi.encodePacked("OREVEIL_FBA_BATCH_V2", uint8(2), block.chainid, address(this), batchId, prevStateRoot, newStateRoot, withdrawalRoot, dataHash, feeVault, depositCutoffBlockNumber, depositCutoffBlockHash))
    */
   public static computeCommitmentHash(
     chainId: number,
-    batchId: number,
+    settlerAddress: string,
+    batchId: number | bigint,
     prevStateRoot: string,
     newStateRoot: string,
     withdrawalRoot: string,
-    dataHash: string
+    dataHash: string,
+    feeVault: string = DEFAULT_EMPTY_FEE_VAULT,
+    depositCutoffBlockNumber: number | bigint = 0n,
+    depositCutoffBlockHash: string = ethers.ZeroHash,
+    postAccountCount: number = 0
   ): string {
     const prev = prevStateRoot.startsWith("0x") ? prevStateRoot : "0x" + prevStateRoot;
     const next = newStateRoot.startsWith("0x") ? newStateRoot : "0x" + newStateRoot;
     const withRoot = withdrawalRoot.startsWith("0x") ? withdrawalRoot : "0x" + withdrawalRoot;
     const dHash = dataHash.startsWith("0x") ? dataHash : "0x" + dataHash;
+    const cHash = depositCutoffBlockHash.startsWith("0x")
+      ? depositCutoffBlockHash
+      : "0x" + depositCutoffBlockHash;
 
     return ethers.solidityPackedKeccak256(
-      ["uint256", "uint256", "bytes32", "bytes32", "bytes32", "bytes32"],
-      [BigInt(chainId), BigInt(batchId), prev, next, withRoot, dHash]
+      [
+        "string",
+        "uint8",
+        "uint256",
+        "address",
+        "uint256",
+        "bytes32",
+        "bytes32",
+        "bytes32",
+        "bytes32",
+        "address",
+        "uint64",
+        "bytes32",
+        "uint32"
+      ],
+      [
+        "OREVEIL_FBA_BATCH_V2",
+        2,
+        BigInt(chainId),
+        ethers.getAddress(settlerAddress),
+        BigInt(batchId),
+        prev,
+        next,
+        withRoot,
+        dHash,
+        ethers.getAddress(feeVault),
+        BigInt(depositCutoffBlockNumber),
+        cHash,
+        postAccountCount
+      ]
     );
   }
 
@@ -176,13 +221,36 @@ export class BatchSequencer {
       );
     }
 
+    const daPayloadHex = (result as any).daPayload
+      ? (typeof (result as any).daPayload === "string"
+        ? (result as any).daPayload
+        : ethers.hexlify((result as any).daPayload))
+      : ethers.hexlify(
+          encodeBatchDA(
+            createCanonicalEmptyBatchPayload(result.batchId, (result as any).epochId ?? 0, {
+              postAccountCount:
+                result.postAccountCount ?? (result.newStateRoot !== ethers.ZeroHash ? 1 : 0)
+            })
+          )
+        );
+
+    const derivedDataHash = (result as any).daPayload
+      ? computeCanonicalDataHash(typeof (result as any).daPayload === "string" ? ethers.getBytes((result as any).daPayload) : (result as any).daPayload)
+      : (result.dataHash && result.dataHash !== ethers.ZeroHash ? result.dataHash : computeCanonicalDataHash(ethers.getBytes(daPayloadHex)));
+
+    const decodedDa = decodeBatchDA(ethers.getBytes(daPayloadHex));
     const commitmentHash = BatchSequencer.computeCommitmentHash(
       this.chainId,
+      this.settlerAddress,
       result.batchId,
       result.prevStateRoot,
       result.newStateRoot,
       result.withdrawalRoot,
-      result.dataHash
+      derivedDataHash,
+      decodedDa.feeVault ?? DEFAULT_EMPTY_FEE_VAULT,
+      decodedDa.depositCutoffBlockNumber ?? 0n,
+      decodedDa.depositCutoffBlockHash ?? ethers.ZeroHash,
+      decodedDa.postAccountCount ?? 0
     );
 
     const signature = this.signCommitment(commitmentHash);
@@ -198,7 +266,9 @@ export class BatchSequencer {
       prevStateRoot: result.prevStateRoot,
       newStateRoot: result.newStateRoot,
       withdrawalRoot: result.withdrawalRoot,
-      dataHash: result.dataHash,
+      dataHash: derivedDataHash,
+      daPayload: daPayloadHex,
+      settlerAddress: this.settlerAddress,
       commitmentHash,
       signature,
       chainId: this.chainId
@@ -213,12 +283,13 @@ export class BatchSequencer {
     payload: BatchCommitmentPayload
   ): Promise<boolean> {
     try {
+      const da = payload.daPayload ?? ethers.hexlify(encodeBatchDA(createCanonicalEmptyBatchPayload(payload.batchId, 0n)));
       await settler.settleBatch.staticCall(
         BigInt(payload.batchId),
         payload.prevStateRoot,
         payload.newStateRoot,
         payload.withdrawalRoot,
-        payload.dataHash,
+        da,
         payload.signature
       );
       return true;
@@ -244,12 +315,13 @@ export class BatchSequencer {
       gasOverrides.maxPriorityFeePerGas = DIANA_MIN_GAS_FLOOR;
     }
 
+    const da = payload.daPayload ?? ethers.hexlify(encodeBatchDA(createCanonicalEmptyBatchPayload(payload.batchId, 0n)));
     const tx = await settler.settleBatch(
       BigInt(payload.batchId),
       payload.prevStateRoot,
       payload.newStateRoot,
       payload.withdrawalRoot,
-      payload.dataHash,
+      da,
       payload.signature,
       {
         ...gasOverrides,

@@ -10,12 +10,15 @@ import {
 import {
   executeBatchFBA,
   AccountLedger,
-  BatchExecutionResult
+  BatchExecutionResult,
+  registerTokenDecimals
 } from "../../sequencer/matchingEngine";
 import {
   generateKemKeypair,
+  createVerifiedKemContext,
   sealOrder,
   unsealOrder,
+  signOrderEIP712,
   OrderParams
 } from "../../client/orderClient";
 import {
@@ -24,6 +27,11 @@ import {
   ML_DSA_87_SIGNATURE_LENGTH
 } from "@qorechain/qoresign";
 import { OreVeilSettler } from "../../typechain-types";
+import {
+  encodeBatchDA,
+  createCanonicalEmptyBatchPayload,
+  computeCanonicalDataHash
+} from "../../sequencer/batchEncoding";
 
 describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function () {
   let settler: OreVeilSettler;
@@ -45,42 +53,93 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
     // Reset precompile mock on local Hardhat EVM to return true
     await ethers.provider.send("hardhat_setCode", [PQC_PRECOMPILE, BYTECODE_RETURN_TRUE]);
 
-    // Deploy OreVeilSettler initialized with the sequencer's ML-DSA-87 public key
-    const OreVeilSettlerFactory = await ethers.getContractFactory("OreVeilSettler");
     const pubKeyHex = "0x" + Buffer.from(keypair.publicKey).toString("hex");
-    settler = (await OreVeilSettlerFactory.deploy(owner.address, pubKeyHex)) as OreVeilSettler;
+
+    // Install mock PQC status precompile (0x...a02)
+    const statusController = await (await ethers.getContractFactory("MockPQCStatus")).deploy();
+    await statusController.configure(true, 1, pubKeyHex, true, false);
+    const statusRelay = await (await ethers.getContractFactory("MockPQCStatusRelay")).deploy(await statusController.getAddress());
+    const statusRelayCode = await ethers.provider.getCode(await statusRelay.getAddress());
+    await ethers.provider.send("hardhat_setCode", ["0x0000000000000000000000000000000000000a02", statusRelayCode]);
+
+    // Deploy OreVeilSettler
+    const OreVeilSettlerFactory = await ethers.getContractFactory("OreVeilSettler");
+    settler = (await OreVeilSettlerFactory.deploy(owner.address)) as unknown as OreVeilSettler;
     await settler.waitForDeployment();
+    await settler.connect(owner).setTrustedFeeVault("0x000000000000000000000000000000000000fee1");
+
+    // Register sequencer with 10.0 QOR bond
+    const kemHash = ethers.keccak256(crypto.randomBytes(1568));
+    await settler.connect(owner).registerSequencer(pubKeyHex, kemHash, owner.address, { value: ethers.parseEther("10.0") });
 
     const settlerAddress = await settler.getAddress();
     sequencer = new BatchSequencer(keypair, settlerAddress, chainId);
   });
 
   describe("Layer 1: Commitment Hash Parity & Domain Separation Invariants", function () {
-    it("should match Solidity abi.encodePacked and keccak256 byte-for-byte", function () {
+    it("should match Solidity V2 abi.encodePacked and keccak256 byte-for-byte (fixed vector)", function () {
+      const settlerAddr = "0xc6dcb4577c1b36b78721f9ac656df684f89a6e44";
       const batchId = 1;
       const prevStateRoot = ethers.ZeroHash;
       const newStateRoot = ethers.keccak256(Buffer.from("new-state-1"));
       const withdrawalRoot = ethers.keccak256(Buffer.from("withdrawals-1"));
       const dataHash = ethers.keccak256(Buffer.from("data-1"));
+      const feeVault = "0x000000000000000000000000000000000000fee1";
+      const cutoffBlock = 100n;
+      const cutoffHash = ethers.keccak256(Buffer.from("cutoff-100"));
+      const postAccountCount = 3;
 
-      const computedHash = BatchSequencer.computeCommitmentHash(
+      const computedHashV2 = BatchSequencer.computeCommitmentHash(
         chainId,
+        settlerAddr,
         batchId,
         prevStateRoot,
         newStateRoot,
         withdrawalRoot,
-        dataHash
+        dataHash,
+        feeVault,
+        cutoffBlock,
+        cutoffHash,
+        postAccountCount
       );
 
       const expectedSolidityHash = ethers.solidityPackedKeccak256(
-        ["uint256", "uint256", "bytes32", "bytes32", "bytes32", "bytes32"],
-        [BigInt(chainId), BigInt(batchId), prevStateRoot, newStateRoot, withdrawalRoot, dataHash]
+        [
+          "string",
+          "uint8",
+          "uint256",
+          "address",
+          "uint256",
+          "bytes32",
+          "bytes32",
+          "bytes32",
+          "bytes32",
+          "address",
+          "uint64",
+          "bytes32",
+          "uint32"
+        ],
+        [
+          "OREVEIL_FBA_BATCH_V2",
+          2,
+          BigInt(chainId),
+          ethers.getAddress(settlerAddr),
+          BigInt(batchId),
+          prevStateRoot,
+          newStateRoot,
+          withdrawalRoot,
+          dataHash,
+          ethers.getAddress(feeVault),
+          cutoffBlock,
+          cutoffHash,
+          postAccountCount
+        ]
       );
-
-      expect(computedHash).to.equal(expectedSolidityHash);
+      expect(computedHashV2).to.equal(expectedSolidityHash);
     });
 
     it("should enforce strict chainId domain separation (cross-chain replay protection)", function () {
+      const settlerAddr = "0xc6dcb4577c1b36b78721f9ac656df684f89a6e44";
       const batchId = 1;
       const prevStateRoot = ethers.ZeroHash;
       const newStateRoot = ethers.keccak256(Buffer.from("new-state"));
@@ -89,6 +148,7 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
 
       const hashDiana = BatchSequencer.computeCommitmentHash(
         9800,
+        settlerAddr,
         batchId,
         prevStateRoot,
         newStateRoot,
@@ -97,6 +157,7 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
       );
       const hashEth = BatchSequencer.computeCommitmentHash(
         1,
+        settlerAddr,
         batchId,
         prevStateRoot,
         newStateRoot,
@@ -105,6 +166,7 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
       );
       const hashHardhat = BatchSequencer.computeCommitmentHash(
         31337,
+        settlerAddr,
         batchId,
         prevStateRoot,
         newStateRoot,
@@ -120,6 +182,7 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
     it("should exhibit avalanche effect when any single parameter is modified", function () {
       const baseArgs = {
         chainId: 9800,
+        settlerAddress: "0xc6dcb4577c1b36b78721f9ac656df684f89a6e44",
         batchId: 1,
         prevStateRoot: ethers.keccak256(Buffer.from("state-0")),
         newStateRoot: ethers.keccak256(Buffer.from("state-1")),
@@ -129,6 +192,7 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
 
       const baseline = BatchSequencer.computeCommitmentHash(
         baseArgs.chainId,
+        baseArgs.settlerAddress,
         baseArgs.batchId,
         baseArgs.prevStateRoot,
         baseArgs.newStateRoot,
@@ -139,6 +203,7 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
       // Mutate batchId
       const mutBatchId = BatchSequencer.computeCommitmentHash(
         baseArgs.chainId,
+        baseArgs.settlerAddress,
         2,
         baseArgs.prevStateRoot,
         baseArgs.newStateRoot,
@@ -150,6 +215,7 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
       // Mutate prevStateRoot
       const mutPrevState = BatchSequencer.computeCommitmentHash(
         baseArgs.chainId,
+        baseArgs.settlerAddress,
         baseArgs.batchId,
         ethers.keccak256(Buffer.from("state-different")),
         baseArgs.newStateRoot,
@@ -161,6 +227,7 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
       // Mutate newStateRoot
       const mutNewState = BatchSequencer.computeCommitmentHash(
         baseArgs.chainId,
+        baseArgs.settlerAddress,
         baseArgs.batchId,
         baseArgs.prevStateRoot,
         ethers.keccak256(Buffer.from("state-mutated")),
@@ -172,6 +239,7 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
       // Mutate withdrawalRoot
       const mutWithdrawal = BatchSequencer.computeCommitmentHash(
         baseArgs.chainId,
+        baseArgs.settlerAddress,
         baseArgs.batchId,
         baseArgs.prevStateRoot,
         baseArgs.newStateRoot,
@@ -183,6 +251,7 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
       // Mutate dataHash
       const mutData = BatchSequencer.computeCommitmentHash(
         baseArgs.chainId,
+        baseArgs.settlerAddress,
         baseArgs.batchId,
         baseArgs.prevStateRoot,
         baseArgs.newStateRoot,
@@ -314,13 +383,16 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
   });
 
   describe("Layer 4: Calldata Encoding, Gas Floor & Simulation Guards", function () {
-    it("should encode settleBatch calldata matching ABI and exceeding 4.6KB", function () {
+    it("should encode settleBatch calldata matching ABI and exceeding 4.6KB", async function () {
+      const emptyDA = encodeBatchDA(createCanonicalEmptyBatchPayload(1, 1));
       const payload: BatchCommitmentPayload = {
         batchId: 1,
         prevStateRoot: ethers.ZeroHash,
         newStateRoot: ethers.keccak256(Buffer.from("new-state")),
         withdrawalRoot: ethers.ZeroHash,
-        dataHash: ethers.ZeroHash,
+        dataHash: computeCanonicalDataHash(emptyDA),
+        daPayload: ethers.hexlify(emptyDA),
+        settlerAddress: await settler.getAddress(),
         commitmentHash: ethers.ZeroHash,
         signature: sequencer.signCommitment(ethers.ZeroHash),
         chainId
@@ -332,11 +404,11 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
         payload.prevStateRoot,
         payload.newStateRoot,
         payload.withdrawalRoot,
-        payload.dataHash,
+        payload.daPayload!,
         payload.signature
       ]);
 
-      // 4627 bytes signature + 4 words of 32 bytes + batchId (32 bytes) + offsets/length words
+      // 4627 bytes signature + DA bytes + words + offsets/length words
       // Total calldata exceeds 4,800 bytes
       expect(ethers.getBytes(calldata).length).to.be.greaterThan(4800);
     });
@@ -384,29 +456,37 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
   describe("Layer 5: End-to-End On-Chain Settlement Pipeline & Multi-Batch Stress Tests", function () {
     it("should execute full end-to-end pipeline: match orders -> prepareAndSignBatch -> submitBatch -> verify event", async function () {
       const ledger = new AccountLedger();
-      const trader1 = "0x7DE7d6CC73002f44A76334392555C9A4dDc0B561";
-      const trader2 = "0x1111111111111111111111111111111111111111";
+      const wallet1 = ethers.Wallet.createRandom();
+      const wallet2 = ethers.Wallet.createRandom();
+      const trader1 = wallet1.address;
+      const trader2 = wallet2.address;
       const FUSD = "0x2222222222222222222222222222222222222222";
+      registerTokenDecimals(FUSD, 18);
 
       // 1. Pre-fund accounts and initialize genesis state on-chain
       ledger.credit(trader1, FUSD, ethers.parseEther("1000.0"));
-      ledger.credit(trader2, ethers.ZeroAddress, 100n * 10n ** 6n);
+      ledger.credit(trader2, ethers.ZeroAddress, ethers.parseEther("100.0"));
       const genesisRoot = ledger.computeStateRoot();
 
+      const genesisDA = encodeBatchDA(createCanonicalEmptyBatchPayload(1, 1, { postAccountCount: 2 }));
+      const genesisDataHash = computeCanonicalDataHash(genesisDA);
       const genesisHash = BatchSequencer.computeCommitmentHash(
         chainId,
+        await settler.getAddress(),
         1,
         ethers.ZeroHash,
         genesisRoot,
         ethers.ZeroHash,
-        ethers.ZeroHash
+        genesisDataHash
       );
       const genesisPayload: BatchCommitmentPayload = {
         batchId: 1,
         prevStateRoot: ethers.ZeroHash,
         newStateRoot: genesisRoot,
         withdrawalRoot: ethers.ZeroHash,
-        dataHash: ethers.ZeroHash,
+        dataHash: genesisDataHash,
+        daPayload: ethers.hexlify(genesisDA),
+        settlerAddress: await settler.getAddress(),
         commitmentHash: genesisHash,
         signature: sequencer.signCommitment(genesisHash),
         chainId
@@ -416,18 +496,36 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
       expect(await settler.latestStateRoot()).to.equal(genesisRoot);
 
       // 2. Client orders sealed via ML-KEM-1024
+      const settlerAddress = await settler.getAddress();
       const kemKeypair = generateKemKeypair();
       const buyParams: OrderParams = {
         trader: trader1,
         baseToken: ethers.ZeroAddress,
         quoteToken: FUSD,
         side: "BUY",
-        amount: 50n * 10n ** 6n,
+        amount: ethers.parseEther("50.0"),
         limitPrice: ethers.parseUnits("5", 18),
         nonce: 1,
-        expiryBlock: 1000
+        expiryBlock: 1000,
+        epochId: 2
       };
-      const sealedBuy = sealOrder(buyParams, kemKeypair.publicKey, 1, chainId);
+      const signedBuy = await signOrderEIP712(buyParams, wallet1, chainId, settlerAddress);
+      const kemFingerprint = ethers.keccak256(kemKeypair.publicKey);
+      const kemContext = createVerifiedKemContext({
+        registryResponse: {
+          found: true,
+          key: {
+            address: settlerAddress,
+            algorithm_id: 2,
+            algorithm_name: "ML-KEM-1024",
+            public_key: Buffer.from(kemKeypair.publicKey).toString("base64")
+          }
+        },
+        expectedSequencerAddress: settlerAddress,
+        contractKemKeyHash: kemFingerprint,
+        isRotationPaused: false
+      });
+      const sealedBuy = sealOrder(signedBuy, kemContext, 2, chainId, settlerAddress);
       const unsealedBuy = unsealOrder(sealedBuy, kemKeypair.secretKey);
 
       const sellParams: OrderParams = {
@@ -435,21 +533,36 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
         baseToken: ethers.ZeroAddress,
         quoteToken: FUSD,
         side: "SELL",
-        amount: 50n * 10n ** 6n,
+        amount: ethers.parseEther("50.0"),
         limitPrice: ethers.parseUnits("5", 18),
         nonce: 2,
-        expiryBlock: 1000
+        expiryBlock: 1000,
+        epochId: 2
       };
-      const sealedSell = sealOrder(sellParams, kemKeypair.publicKey, 1, chainId);
+      const signedSell = await signOrderEIP712(sellParams, wallet2, chainId, settlerAddress);
+      const sealedSell = sealOrder(signedSell, kemContext, 2, chainId, settlerAddress);
       const unsealedSell = unsealOrder(sealedSell, kemKeypair.secretKey);
 
       // 3. FBA matching engine execution for Batch 2
-      const executionResult = executeBatchFBA(2, 2, [unsealedBuy, unsealedSell], ledger, [], chainId);
-      expect(executionResult.totalVolume).to.equal(50n * 10n ** 6n);
+      const executionResult = executeBatchFBA(
+        2,
+        2,
+        [unsealedBuy, unsealedSell],
+        ledger,
+        [],
+        chainId,
+        settlerAddress,
+        500
+      );
+      expect(executionResult.totalVolume).to.equal(ethers.parseEther("50.0"));
 
       // 4. Sequencer signs batch 2
       const payload = sequencer.prepareAndSignBatch(executionResult, 2, genesisRoot);
       expect(payload.signature.length).to.equal(2 + 4627 * 2);
+
+      // Advance past Batch 1 challenge window so Batch 2 can settle
+      await ethers.provider.send("evm_increaseTime", [60]);
+      await ethers.provider.send("evm_mine", []);
 
       // 5. Submit transaction on-chain
       const receipt = await sequencer.submitBatch(settler, payload);
@@ -465,6 +578,10 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
       let currentStateRoot = await settler.latestStateRoot();
 
       for (let i = 1; i <= 5; i++) {
+        if (i > 1) {
+          await ethers.provider.send("evm_increaseTime", [60]);
+          await ethers.provider.send("evm_mine", []);
+        }
         const newStateRoot = ethers.keccak256(Buffer.from(`state-epoch-${i}`));
         const withdrawalRoot = ethers.keccak256(Buffer.from(`withdrawals-epoch-${i}`));
         const dataHash = ethers.keccak256(Buffer.from(`data-epoch-${i}`));
@@ -528,7 +645,7 @@ describe("Sub-Phase 2.3: L1 Batch Anchor Signer & Diana EVM Submitter", function
           payload.prevStateRoot,
           payload.newStateRoot,
           payload.withdrawalRoot,
-          payload.dataHash,
+          payload.daPayload!,
           payload.signature
         )
       ).to.be.revertedWithCustomError(settler, "InvalidMLDSASignature");
