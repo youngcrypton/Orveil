@@ -2,6 +2,7 @@
 
 > **Post-Quantum Frequent Batch Auction (FBA) Rollup on QoreChain**
 
+[![Built on QoreChain](https://build.qorechain.io/badge/oreveil.svg)](https://build.qorechain.io/p/oreveil)
 [![Diana Testnet](https://img.shields.io/badge/Network-QoreChain%20Diana%20Testnet%20(9800)-00ff88?style=for-the-badge&logo=blockchain&logoColor=white)](https://explore.qore.network)
 [![Tests Passing](https://img.shields.io/badge/npm%20test-432%20Passing%20(23%20Suites)-brightgreen?style=for-the-badge)](https://github.com/youngcrypton/Orveil)
 [![NIST FIPS 204](https://img.shields.io/badge/Signatures-NIST%20FIPS%20204%20(ML--DSA--87)-blue?style=for-the-badge)](https://csrc.nist.gov/pubs/fips/204/final)
@@ -13,6 +14,19 @@ OreVeil is a post-quantum Frequent Batch Auction (FBA) execution and settlement 
 > **Cryptographic Architecture (3-Algorithm Separation):** On-chain batch settlement (`settleBatch`) and QoreChain authorization windows require **ML-DSA-87** (NIST FIPS 204, `0x...0a01`); confidential order sealing uses **ML-KEM-1024 + AES-256-GCM** (NIST FIPS 203); L2 trader/account order authentication supports **ML-DSA-44** (`qledger-v1` profile via `signOrderMLDSA44` / `requirePqOrderAuth=true`), **ML-DSA-87** (`signOrderMLDSA`), and backward-compatible **EIP-712 ECDSA**.
 
 > **Path B Custom EVM Architecture Note:** OreVeil intentionally retains its live custom EVM settlement contract (`OreVeilSettler` V2 at `0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0`) rather than migrating to native Cosmos `x/rdk`. Accordingly, V2 uses its locked testnet parameters (`10.0 QOR` slashable sequencer bond, `600s` fraud challenge window, `3,600s` liveness timeout) rather than native `x/rdk` defaults (`10,000 QOR` rollup stake, `1,000 QOR` bond, `3,600s` challenge window).
+
+---
+
+## Protocol Builders Track — Main Requirements Verification Matrix
+
+| Main Requirement | Implementation Source | Live Diana Proof / Artifact | Zero-Key Verification Command |
+| :--- | :--- | :--- | :--- |
+| **1. ML-DSA-signed batches** | [`sequencer/batchSequencer.ts`](sequencer/batchSequencer.ts)<br>[`contracts/OreVeilSettler.sol`](contracts/OreVeilSettler.sol) (`0x...0a01` & `0x...0a02`) | V2 Batch `#1` (`4,627`B ML-DSA-87 sig, `#10862739`): [`0x5b691f9e...`](https://explore.qore.network/tx/0x5b691f9e7bd802318b4abc22e5dcfe7a0407bb1986670b699be2be4e1c9a074b) | `npm run verify:v2` |
+| **2. Withdrawal** | [`contracts/OreVeilSettler.sol`](contracts/OreVeilSettler.sol) (`executeWithdrawal`)<br>[`scripts/lib/withdrawalTreePipeline.ts`](scripts/lib/withdrawalTreePipeline.ts) | V2 7-Field Merkle Withdrawal (`0.01 QOR`, `#10863245`): [`0x142b21df...`](https://explore.qore.network/tx/0x142b21df215894bbd0e6cb53fa3543e1c537407bef8e9b933b7695464b5b1bdc) + [`deployments/v2-batch1-withdrawal.json`](deployments/v2-batch1-withdrawal.json) | `npm run verify:receipt` |
+| **3. Verified settlement receipt** | [`scripts/lib/settlementReceipt.ts`](scripts/lib/settlementReceipt.ts)<br>[`scripts/verify-settlement-receipt.ts`](scripts/verify-settlement-receipt.ts) | [`deployments/receipt-v2-batch1.json`](deployments/receipt-v2-batch1.json) (`4/4` offline + `9/9` live Diana L1 checks) | `npm run verify:receipt:offline`<br>`npm run verify:receipt` |
+| **4. Watchtower** | [`watchtower/watcher.ts`](watchtower/watcher.ts)<br>[`watchtower/autoChallenger.ts`](watchtower/autoChallenger.ts) | CometBFT + MPT + SQLite live audit (`#10862490..#10863250`): `HEALTHY_AND_VERIFIED` (`0` divergence) + [`deployments/comet-checkpoint.json`](deployments/comet-checkpoint.json) | `npm run watchtower:once` |
+| **5. ML-KEM data protection** | [`client/orderClient.ts`](client/orderClient.ts) (ML-KEM-1024 + AES-256-GCM + dual-source `VerifiedKemContext`) | Cosmos ML-KEM-1024 (`1,568`B) Registration (`#10372805`): [`767C5941...`](https://explore.qore.network/tx/767C59413D80DA843CC11C2D81164267E0993625B93E70EAFF7D8BA21A4961B5) | `npx hardhat test test/unit/OrderSealing.test.ts test/unit/KemRegistryVerification.test.ts` |
+| **6. Threat model** | [`THREAT_MODEL.md`](THREAT_MODEL.md)<br>[`cbom.json`](cbom.json) (CycloneDX 1.6 via `@qorechain/qorescan`) | Formal Shor's algorithm, precompile return-length, MEV, 7-field replay, Watchtower & QoreX 1.2.5 analysis | `npm run audit:cbom` |
 
 ---
 
