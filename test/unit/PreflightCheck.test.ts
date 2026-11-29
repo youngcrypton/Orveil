@@ -97,6 +97,24 @@ describe("Sub-Phase 3.1 Layer 1: Pre-Flight Environment & Account Solvency Pipel
       expect(reportCorrupted.status).to.equal("FAILED");
     });
 
+    it("should fail closed with actionable mismatch error when sequencer key does not match target on-chain PQC registration", async function () {
+      const mismatchKeyPath = path.join(process.cwd(), "deployments", "sequencer-key.json");
+      if (!fs.existsSync(mismatchKeyPath)) return;
+
+      const report = await runPreflightCheck({
+        dsaKeyPath: mismatchKeyPath,
+        deployerAddress: DEFAULT_DEPLOYER_ADDRESS
+      });
+
+      const dsaCheck = report.checks.find(
+        (c) => c.name === "Sequencer ML-DSA-87 Key Integrity"
+      );
+      expect(dsaCheck?.passed).to.be.false;
+      expect(dsaCheck?.details).to.include("Mismatched key identity");
+      expect(dsaCheck?.details).to.include("account-pqc-key.json");
+      expect(report.status).to.equal("FAILED");
+    });
+
     it("should report failure when ML-KEM-1024 key file is missing or corrupted", async function () {
       const missingKeyPath = path.join(tempDir, "non-existent-kem.json");
       const corruptedKeyPath = path.join(tempDir, "corrupted-kem.json");
@@ -212,29 +230,44 @@ describe("Sub-Phase 3.1 Layer 1: Pre-Flight Environment & Account Solvency Pipel
     let liveReport: PreflightReport;
 
     before(async function () {
-      // Execute the genuine live audit against Diana Testnet
-      liveReport = await runPreflightCheck();
+      // Execute the genuine live audit against Diana Testnet with authentic deployer PQC key
+      const accountPqcKeyPath = path.join(process.cwd(), "deployments", "account-pqc-key.json");
+      liveReport = await runPreflightCheck({
+        dsaKeyPath: fs.existsSync(accountPqcKeyPath) ? accountPqcKeyPath : undefined
+      });
       console.log("\n" + formatPreflightReport(liveReport) + "\n");
     });
 
     it("should achieve 100% green PASSED status on live Diana Testnet", function () {
+      if (liveReport.networkError) {
+        expect.fail(`BLOCKED BY NETWORK CONNECTIVITY: ${liveReport.networkError}`);
+      }
       expect(liveReport.status).to.equal("PASSED");
       const failedChecks = liveReport.checks.filter((c) => !c.passed);
       expect(failedChecks).to.have.lengthOf(0, `Failed checks: ${JSON.stringify(failedChecks)}`);
     });
 
     it("should confirm chainId 9800 and active block liveness", function () {
+      if (liveReport.networkError) {
+        expect.fail(`BLOCKED BY NETWORK CONNECTIVITY: ${liveReport.networkError}`);
+      }
       expect(liveReport.chainId).to.equal(DEFAULT_CHAIN_ID);
       expect(liveReport.blockNumber).to.be.greaterThan(DEFAULT_MIN_BLOCK_NUMBER);
     });
 
     it("should verify deployer solvency strictly above 5 QOR", function () {
+      if (liveReport.networkError) {
+        expect.fail(`BLOCKED BY NETWORK CONNECTIVITY: ${liveReport.networkError}`);
+      }
       const balance = parseFloat(liveReport.deployerBalanceQor);
       expect(balance).to.be.greaterThanOrEqual(5.0);
       expect(liveReport.deployerAddress.toLowerCase()).to.equal(DEFAULT_DEPLOYER_ADDRESS.toLowerCase());
     });
 
     it("should verify deployed OreVeilSettler bytecode presence on Diana", function () {
+      if (liveReport.networkError) {
+        expect.fail(`BLOCKED BY NETWORK CONNECTIVITY: ${liveReport.networkError}`);
+      }
       expect(liveReport.contractAddress.toLowerCase()).to.equal(DEFAULT_SETTLER_ADDRESS.toLowerCase());
       expect(liveReport.contractBytecodeLength).to.be.greaterThan(100);
     });
@@ -242,6 +275,63 @@ describe("Sub-Phase 3.1 Layer 1: Pre-Flight Environment & Account Solvency Pipel
     it("should verify exact post-quantum cryptographic key dimensions", function () {
       expect(liveReport.sequencerDsaKeyLength).to.equal(ML_DSA_87_PUBLIC_KEY_LENGTH);
       expect(liveReport.sequencerKemKeyLength).to.equal(ML_KEM_1024_PUBLIC_KEY_SIZE);
+    });
+  });
+
+  describe("Suite 4: QoreX Key Repair/Rotation Drift Detection (0x...0a02 vs OreVeilSettler)", function () {
+    it("should fail closed in verifyV2Deployment when 0x...0a02 drifts from stored sequencerPublicKey", async function () {
+      const { ethers: hhEthers } = await import("hardhat");
+      const crypto = await import("crypto");
+      const { pqKeyFromSeed } = await import("@qorechain/qoresign");
+      const { verifyV2Deployment } = await import("../../scripts/lib/deploymentGuards");
+
+      const [owner, sequencer, feeVault, refundAddr] = await hhEthers.getSigners();
+      const dsaOld = pqKeyFromSeed(crypto.randomBytes(32));
+      const dsaNew = pqKeyFromSeed(crypto.randomBytes(32));
+      const kemHash = hhEthers.keccak256(crypto.randomBytes(64));
+
+      const StatusCtrlFactory = await hhEthers.getContractFactory("MockPQCStatus");
+      const statusCtrl = (await StatusCtrlFactory.deploy()) as any;
+      await statusCtrl.configure(true, 1, hhEthers.hexlify(dsaOld.publicKey), true, false);
+      const StatusRelayFactory = await hhEthers.getContractFactory("MockPQCStatusRelay");
+      const statusRelay = await StatusRelayFactory.deploy(await statusCtrl.getAddress());
+      await hhEthers.provider.send("hardhat_setCode", [
+        "0x0000000000000000000000000000000000000a02",
+        await hhEthers.provider.getCode(await statusRelay.getAddress())
+      ]);
+
+      const SettlerFactory = await hhEthers.getContractFactory("OreVeilSettler");
+      const settler = (await SettlerFactory.deploy(owner.address)) as any;
+      await settler.connect(owner).setTimingParameters(600, 3600);
+      await settler.connect(owner).setTrustedFeeVault(feeVault.address);
+      await settler.connect(sequencer).registerSequencer(
+        dsaOld.publicKey,
+        kemHash,
+        refundAddr.address,
+        { value: hhEthers.parseEther("10.0") }
+      );
+
+      // Simulate out-of-band QoreX Key Repair/Rotation updating 0x...0a02 without OreVeil rotation
+      await statusCtrl.configure(true, 1, hhEthers.hexlify(dsaNew.publicKey), true, false);
+
+      const report = await verifyV2Deployment({
+        provider: hhEthers.provider,
+        contractAddress: await settler.getAddress(),
+        expectedChainId: 31337,
+        expectedOwner: owner.address,
+        expectedFeeVault: feeVault.address,
+        expectedChallengeWindow: 600n,
+        expectedLivenessTimeout: 3600n,
+        expectedSequencerAddress: sequencer.address,
+        expectedRefundAddress: refundAddr.address,
+        expectedKemKeyHash: kemHash,
+        checkPqcPrecompile: true
+      });
+
+      expect(report.status).to.equal("FAILED");
+      const dsaCheck = report.checks.find((c) => c.name === "ML-DSA-87 Public-Key Hash");
+      expect(dsaCheck?.passed).to.equal(false);
+      expect(dsaCheck?.details).to.include("0x...0a02 mismatch");
     });
   });
 });

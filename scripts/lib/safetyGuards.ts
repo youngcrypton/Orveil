@@ -2,17 +2,33 @@ import { ethers } from "ethers";
 import {
   fetchMinGasPriceUqor,
   recommendedGasPriceUqor,
-  fetchEvmWindow
+  fetchEvmWindow,
+  MAX_EVM_WINDOW_BLOCKS,
+  MAX_EVM_WINDOW_TXS,
+  openEvmWindowMsg
 } from "@qorechain/sdk";
 
 export const DIANA_CHAIN_ID = 9800;
 export const DEFAULT_DIANA_REST = "https://api-testnet.qore.host";
 export const DEFAULT_DIANA_RPC = "https://evm-testnet.qore.host";
 
+// 1 QOR = 10^6 uqor; 1 uqor = 10^12 wei; 1 QOR = 10^18 wei
+export const UQOR_PER_QOR = 1_000_000n;
+export const WEI_PER_UQOR = 1_000_000_000_000n;
+
 // 0.1 uqor = 10^11 wei = 100 gwei
 export const DIANA_MIN_GAS_FLOOR_WEI = 100_000_000_000n;
 export const DEFAULT_HEADROOM_PERCENT = 12.5; // 112.5 gwei when floor is 100 gwei
 export const DEFAULT_SETTLE_BATCH_GAS_LIMIT = 3_500_000n;
+
+// EVM Authorization Window constants (MsgOpenEVMWindow.maxValue is denominated in uqor)
+export const DEFAULT_EVM_WINDOW_BLOCKS = MAX_EVM_WINDOW_BLOCKS; // 17,280 blocks
+export const DEFAULT_EVM_WINDOW_MAX_TXS = MAX_EVM_WINDOW_TXS;   // 1,000 txs
+export const DEFAULT_EVM_WINDOW_MAX_VALUE_QOR = 100n;
+export const DEFAULT_EVM_WINDOW_MAX_VALUE_UQOR =
+  DEFAULT_EVM_WINDOW_MAX_VALUE_QOR * UQOR_PER_QOR; // 100,000,000 uqor = 100 QOR
+export const DEFAULT_EVM_WINDOW_COSMOS_FEE_UQOR = 200_000n; // 0.2 QOR Cosmos native tx fee
+export const DEFAULT_EVM_WINDOW_COSMOS_GAS = 1_000_000n;
 
 export const DEFAULT_DEPLOYER_EVM = "0x7DE7d6CC73002f44A76334392555C9A4dDc0B561";
 export const DEFAULT_DEPLOYER_COSMOS = "qor10hnadnrnqqh5ffmrxsuj24wf5nwupdtp0zw8kt";
@@ -34,6 +50,8 @@ export interface EvmWindowReport {
   remainingBlocks: bigint;
   remainingTxs: bigint;
   remainingValue: bigint;
+  nativeOnly?: boolean;
+  allowedTargets?: string[];
   statusText: string;
 }
 
@@ -136,6 +154,12 @@ export async function queryEvmWindowStatus(options?: WindowOptions): Promise<Evm
       statusText = "NO_RECORD_FOUND";
     }
 
+    const rawAny = raw as any;
+    const nativeOnly = typeof rawAny.nativeOnly === "boolean" ? rawAny.nativeOnly : undefined;
+    const allowedTargets = Array.isArray(rawAny.allowedTargets)
+      ? rawAny.allowedTargets.map((t: string) => ethers.getAddress(t))
+      : undefined;
+
     return {
       found: raw.found,
       live: raw.live,
@@ -145,6 +169,8 @@ export async function queryEvmWindowStatus(options?: WindowOptions): Promise<Evm
       remainingBlocks: raw.remainingBlocks,
       remainingTxs: raw.remainingTxs,
       remainingValue: raw.remainingValue,
+      nativeOnly,
+      allowedTargets,
       statusText
     };
   } catch (err: any) {
@@ -166,6 +192,45 @@ export async function queryEvmWindowStatus(options?: WindowOptions): Promise<Evm
       remainingValue: 0n,
       statusText: isNotFound ? "NO_RECORD_FOUND" : `QUERY_ERROR: ${err?.message || String(err)}`
     };
+  }
+}
+
+/**
+ * Verifies that an EVM authorization window is live, NOT QOR-only (nativeOnly === false),
+ * and permits calls to expectedTargetAddress (QoreX 1.2.5 compatibility guard).
+ */
+export function assertScopedEvmWindow(
+  report: EvmWindowReport,
+  expectedTargetAddress: string,
+  minRemainingBlocks: bigint = 1n
+): void {
+  if (!report.found || !report.live) {
+    throw new Error(
+      `EVM authorization window is not live (${report.statusText}). Open a scoped V2 window before broadcasting.`
+    );
+  }
+  if (report.remainingBlocks < minRemainingBlocks) {
+    throw new Error(
+      `EVM authorization window has insufficient remaining blocks (${report.remainingBlocks} < ${minRemainingBlocks}).`
+    );
+  }
+  if (report.remainingTxs <= 0n) {
+    throw new Error("EVM authorization window has 0 remaining transactions.");
+  }
+  if (report.nativeOnly === true) {
+    throw new Error(
+      "EVM authorization window is QOR-only (nativeOnly=true, QoreX 1.2.5 default). Contract calls like depositNative/settleBatch/executeWithdrawal will fail; open a scoped window with nativeOnly=false."
+    );
+  }
+  const normalizedTarget = ethers.getAddress(expectedTargetAddress).toLowerCase();
+  if (
+    report.allowedTargets &&
+    report.allowedTargets.length > 0 &&
+    !report.allowedTargets.some((t) => t.toLowerCase() === normalizedTarget)
+  ) {
+    throw new Error(
+      `EVM authorization window allowedTargets [${report.allowedTargets.join(", ")}] does not authorize ${expectedTargetAddress}.`
+    );
   }
 }
 
@@ -231,4 +296,86 @@ export function formatSafetyReport(gas: GasConfig, win: EvmWindowReport): string
     `Remaining Transactions:    ${win.remainingTxs}`,
     divider
   ].join("\n");
+}
+
+/**
+ * Converts whole QOR into uqor (1 QOR = 1,000,000 uqor).
+ */
+export function qorToUqor(qor: bigint): bigint {
+  if (qor <= 0n) {
+    throw new Error(`qorToUqor: amount must be positive, got ${qor}`);
+  }
+  return qor * UQOR_PER_QOR;
+}
+
+/**
+ * Converts wei to uqor rounding up (1 uqor = 10^12 wei), matching QoreChain's window charging rule.
+ */
+export function weiToUqorCeil(wei: bigint): bigint {
+  if (wei < 0n) {
+    throw new Error(`weiToUqorCeil: wei must not be negative, got ${wei}`);
+  }
+  return (wei + WEI_PER_UQOR - 1n) / WEI_PER_UQOR;
+}
+
+/**
+ * Computes maximum window consumption in uqor for one EVM transaction:
+ * ceil((valueWei + gasLimit * gasPriceWei) / 10^12).
+ */
+export function computeEvmTxWindowCostUqor(tx: {
+  valueWei?: bigint;
+  gasLimit: bigint;
+  gasPriceWei: bigint;
+}): bigint {
+  const value = tx.valueWei ?? 0n;
+  if (value < 0n || tx.gasLimit <= 0n || tx.gasPriceWei <= 0n) {
+    throw new Error("computeEvmTxWindowCostUqor: invalid transaction value or gas bounds");
+  }
+  return weiToUqorCeil(value + tx.gasLimit * tx.gasPriceWei);
+}
+
+/**
+ * Builds and validates MsgOpenEVMWindow parameters against @qorechain/sdk bounds.
+ * Ensures maxValue is explicitly in uqor (not wei) and within expected bounds.
+ */
+export function buildEvmWindowOpenParams(params: {
+  sender: string;
+  blocks?: bigint;
+  maxTxs?: bigint;
+  maxValueUqor?: bigint;
+  allowedTargets?: string[];
+  nativeOnly?: boolean;
+}) {
+  const blocks = params.blocks ?? DEFAULT_EVM_WINDOW_BLOCKS;
+  const maxTxs = params.maxTxs ?? DEFAULT_EVM_WINDOW_MAX_TXS;
+  const maxValue = params.maxValueUqor ?? DEFAULT_EVM_WINDOW_MAX_VALUE_UQOR;
+  const allowedTargets = params.allowedTargets?.map((t) => ethers.getAddress(t));
+  const nativeOnly = params.nativeOnly ?? false;
+
+  if (blocks <= 0n || blocks > MAX_EVM_WINDOW_BLOCKS) {
+    throw new Error(
+      `EVM window blocks (${blocks}) outside chain range [1, ${MAX_EVM_WINDOW_BLOCKS}]`
+    );
+  }
+  if (maxTxs <= 0n || maxTxs > MAX_EVM_WINDOW_TXS) {
+    throw new Error(
+      `EVM window maxTxs (${maxTxs}) outside chain range [1, ${MAX_EVM_WINDOW_TXS}]`
+    );
+  }
+  if (maxValue <= 0n) {
+    throw new Error(`EVM window maxValue (${maxValue} uqor) must be > 0`);
+  }
+  if (allowedTargets && allowedTargets.length > 0 && nativeOnly) {
+    throw new Error("EVM window cannot combine allowedTargets with nativeOnly=true");
+  }
+
+  // Validate against actual SDK openEvmWindowMsg encoder & bounds checker
+  return openEvmWindowMsg({
+    sender: params.sender,
+    blocks,
+    maxTxs,
+    maxValue,
+    ...(allowedTargets !== undefined ? { allowedTargets } : {}),
+    ...(params.nativeOnly !== undefined ? { nativeOnly } : {})
+  });
 }

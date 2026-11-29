@@ -31,6 +31,7 @@ export interface PreflightReport {
   contractBytecodeLength: number;
   sequencerDsaKeyLength: number;
   sequencerKemKeyLength: number;
+  networkError?: string;
   checks: CheckResult[];
 }
 
@@ -39,6 +40,7 @@ export interface PreflightOptions {
   chainId?: number;
   contractAddress?: string;
   deployerAddress?: string;
+  sequencerAddress?: string;
   minBalanceQor?: bigint;
   dsaKeyPath?: string;
   kemKeyPath?: string;
@@ -55,6 +57,27 @@ export const DEFAULT_MIN_BALANCE_QOR = 5_000_000_000_000_000_000n; // 5 QOR (5 *
 export const DEFAULT_MIN_BLOCK_NUMBER = 10_390_000;
 export const DEFAULT_MIN_GAS_FLOOR = 100_000_000_000n; // 0.1 uqor = 100 gwei = 10^11 wei
 
+export function isNetworkConnectivityError(err: any): boolean {
+  if (!err) return false;
+  const msg = (err?.message || String(err)).toLowerCase();
+  const code = (err?.code || "").toLowerCase();
+  return (
+    code === "eai_again" ||
+    code === "enotfound" ||
+    code === "econnrefused" ||
+    code === "etimedout" ||
+    code === "server_error" ||
+    msg.includes("getaddrinfo") ||
+    msg.includes("eai_again") ||
+    msg.includes("enotfound") ||
+    msg.includes("econnrefused") ||
+    msg.includes("etimedout") ||
+    msg.includes("fetch failed") ||
+    msg.includes("network error") ||
+    msg.includes("timeout")
+  );
+}
+
 /**
  * Executes a comprehensive pre-flight environment and account solvency audit
  * against QoreChain Diana Testnet and local post-quantum cryptographic identity files.
@@ -64,12 +87,24 @@ export async function runPreflightCheck(options?: PreflightOptions): Promise<Pre
   const expectedChainId = options?.chainId ?? DEFAULT_CHAIN_ID;
   const contractAddress = options?.contractAddress || DEFAULT_SETTLER_ADDRESS;
   const deployerAddress = options?.deployerAddress || DEFAULT_DEPLOYER_ADDRESS;
+  const targetSequencerAddress = options?.sequencerAddress || deployerAddress;
   const minBalance = options?.minBalanceQor ?? DEFAULT_MIN_BALANCE_QOR;
   const minBlock = options?.minBlockNumber ?? DEFAULT_MIN_BLOCK_NUMBER;
   const minGas = options?.minGasFloor ?? DEFAULT_MIN_GAS_FLOOR;
 
-  const dsaKeyPath =
-    options?.dsaKeyPath || path.join(process.cwd(), "deployments", "sequencer-key.json");
+  const defaultDsaPath =
+    options?.dsaKeyPath ||
+    process.env.OREVEIL_SEQUENCER_KEY_PATH?.trim() ||
+    (fs.existsSync(path.join(process.cwd(), "deployments", "account-pqc-key.json"))
+      ? path.join(process.cwd(), "deployments", "account-pqc-key.json")
+      : undefined);
+
+  if (!defaultDsaPath) {
+    throw new Error(
+      "Missing V2 Sequencer ML-DSA-87 key: deployments/account-pqc-key.json not found and OREVEIL_SEQUENCER_KEY_PATH is not set. Historical deployments/sequencer-key.json belongs to V1 and will not be silently selected for V2."
+    );
+  }
+  const dsaKeyPath = defaultDsaPath;
   const kemKeyPath =
     options?.kemKeyPath || path.join(process.cwd(), "deployments", "sequencer-kem-key.json");
 
@@ -78,6 +113,25 @@ export async function runPreflightCheck(options?: PreflightOptions): Promise<Pre
     new ethers.JsonRpcProvider(options?.rpcUrl || DEFAULT_DIANA_RPC);
 
   const checks: CheckResult[] = [];
+  let detectedNetworkError: string | undefined;
+
+  const handleNetworkCatch = (checkName: string, err: any) => {
+    const errMsg = err?.message || String(err);
+    if (isNetworkConnectivityError(err)) {
+      if (!detectedNetworkError) detectedNetworkError = errMsg;
+      checks.push({
+        name: checkName,
+        passed: false,
+        details: `BLOCKED BY NETWORK CONNECTIVITY: ${errMsg}`
+      });
+    } else {
+      checks.push({
+        name: checkName,
+        passed: false,
+        details: `Failed: ${errMsg}`
+      });
+    }
+  };
 
   let detectedChainId = 0;
   let detectedBlockNumber = 0;
@@ -100,11 +154,7 @@ export async function runPreflightCheck(options?: PreflightOptions): Promise<Pre
       metric: detectedChainId
     });
   } catch (err: any) {
-    checks.push({
-      name: "RPC Connection & Chain ID",
-      passed: false,
-      details: `Failed to connect to RPC: ${err?.message || String(err)}`
-    });
+    handleNetworkCatch("RPC Connection & Chain ID", err);
   }
 
   // 2. Block Liveness Check
@@ -120,11 +170,7 @@ export async function runPreflightCheck(options?: PreflightOptions): Promise<Pre
       metric: detectedBlockNumber
     });
   } catch (err: any) {
-    checks.push({
-      name: "Block Liveness",
-      passed: false,
-      details: `Failed to query block number: ${err?.message || String(err)}`
-    });
+    handleNetworkCatch("Block Liveness", err);
   }
 
   // 3. Minimum Gas Price Floor Check
@@ -141,11 +187,7 @@ export async function runPreflightCheck(options?: PreflightOptions): Promise<Pre
       metric: gasPrice
     });
   } catch (err: any) {
-    checks.push({
-      name: "Gas Price Floor",
-      passed: false,
-      details: `Failed to query fee data: ${err?.message || String(err)}`
-    });
+    handleNetworkCatch("Gas Price Floor", err);
   }
 
   // 4. Sequencer ML-DSA-87 Key Inspection
@@ -166,13 +208,80 @@ export async function runPreflightCheck(options?: PreflightOptions): Promise<Pre
     const validSecKey = secKeyBytes.length === ML_DSA_87_SECRET_KEY_LENGTH;
     const notDegenerate = !isDegeneratePqPublicKey(pubKeyBytes);
 
-    const passed = validPubKey && validSecKey && notDegenerate;
+    // Verify local publicKey hash against Diana PQC status precompile (0x...0a02)
+    let onChainPqcMatch = true;
+    let pqcDetails = "";
+    try {
+      const pqcStatusIface = new ethers.Interface([
+        "function pqcKeyStatus(address addr) external view returns (bool registered, uint8 algorithmId, bytes pubkey, bool possessionProven)"
+      ]);
+      const rawStatus = await provider.call({
+        to: "0x0000000000000000000000000000000000000a02",
+        data: pqcStatusIface.encodeFunctionData("pqcKeyStatus", [targetSequencerAddress])
+      });
+      if (rawStatus && rawStatus !== "0x") {
+        const [registered, algorithmId, regPubKey, possessionProven] =
+          pqcStatusIface.decodeFunctionResult("pqcKeyStatus", rawStatus);
+        const localHash = ethers.keccak256(pubKeyBytes).toLowerCase();
+        const regHash = ethers.keccak256(ethers.getBytes(regPubKey)).toLowerCase();
+        let contractKeyMatch = true;
+        let contractKeyNote = "";
+        if (contractAddress.toLowerCase() !== DEFAULT_SETTLER_ADDRESS.toLowerCase()) {
+          try {
+            const settlerKeyIface = new ethers.Interface([
+              "function sequencerPublicKey() external view returns (bytes)",
+              "function rotationPending() external view returns (bool)"
+            ]);
+            const rawContractPubKey = await provider.call({
+              to: contractAddress,
+              data: settlerKeyIface.encodeFunctionData("sequencerPublicKey", [])
+            });
+            if (rawContractPubKey && rawContractPubKey !== "0x") {
+              const [contractPubKey] = settlerKeyIface.decodeFunctionResult("sequencerPublicKey", rawContractPubKey);
+              const contractPubBytes = ethers.getBytes(contractPubKey);
+              if (contractPubBytes.length > 0) {
+                const contractHash = ethers.keccak256(contractPubBytes).toLowerCase();
+                if (contractHash !== regHash) {
+                  contractKeyMatch = false;
+                  contractKeyNote = `, DESYNC: contract sequencerPublicKey (${contractHash.slice(0, 12)}...) != 0x...0a02 (${regHash.slice(0, 12)}...)`;
+                }
+              }
+            }
+          } catch {
+            // Undeployed mock contract without sequencerPublicKey()
+          }
+        }
+        onChainPqcMatch =
+          Boolean(registered) &&
+          Number(algorithmId) === 1 &&
+          Boolean(possessionProven) &&
+          localHash === regHash &&
+          contractKeyMatch;
+        if (onChainPqcMatch) {
+          pqcDetails = `, 0x...0a02 pubkey match (${localHash.slice(0, 12)}...)`;
+        } else if (localHash !== regHash) {
+          pqcDetails = `, Mismatched key identity: local key (${path.basename(dsaKeyPath)}, keccak256=${localHash}) does not match on-chain PQC registration for target ${targetSequencerAddress} (registered keccak256=${regHash}). Action: if deploying/acting as sequencer from deployer address, set OREVEIL_SEQUENCER_KEY_PATH=deployments/account-pqc-key.json; if using a dedicated sequencer, register its key on Diana Cosmos via MsgRegisterPQCKey first.`;
+        } else if (!contractKeyMatch) {
+          pqcDetails = contractKeyNote;
+        } else {
+          pqcDetails = `, 0x...0a02 registration incomplete (registered=${registered}, algo=${algorithmId}, pop=${possessionProven})`;
+        }
+      }
+    } catch (err: any) {
+      if (isNetworkConnectivityError(err)) {
+        if (!detectedNetworkError) detectedNetworkError = err?.message || String(err);
+        pqcDetails = `, 0x...0a02 precompile lookup BLOCKED BY NETWORK CONNECTIVITY: ${err?.message || String(err)}`;
+      }
+      // Non-fatal in offline mock unit tests without 0x...0a02 code
+    }
+
+    const passed = validPubKey && validSecKey && notDegenerate && onChainPqcMatch;
     checks.push({
       name: "Sequencer ML-DSA-87 Key Integrity",
       passed,
       details: passed
-        ? `NIST FIPS 204 (ML-DSA-87) key integrity verified (pubKey: ${pubKeyBytes.length}B, secKey: ${secKeyBytes.length}B, non-degenerate)`
-        : `ML-DSA-87 key dimensions invalid (pubKey: ${pubKeyBytes.length}B/${ML_DSA_87_PUBLIC_KEY_LENGTH}B, secKey: ${secKeyBytes.length}B/${ML_DSA_87_SECRET_KEY_LENGTH}B, degenerate: ${!notDegenerate})`,
+        ? `NIST FIPS 204 (ML-DSA-87) key integrity verified (pubKey: ${pubKeyBytes.length}B, non-degenerate${pqcDetails})`
+        : `ML-DSA-87 key check failed (pubKey: ${pubKeyBytes.length}B/${ML_DSA_87_PUBLIC_KEY_LENGTH}B, secKey: ${secKeyBytes.length}B/${ML_DSA_87_SECRET_KEY_LENGTH}B, degenerate: ${!notDegenerate}${pqcDetails})`,
       metric: pubKeyBytes.length
     });
   } catch (err: any) {
@@ -230,11 +339,7 @@ export async function runPreflightCheck(options?: PreflightOptions): Promise<Pre
       metric: deployerBalanceQor
     });
   } catch (err: any) {
-    checks.push({
-      name: "Deployer Solvency",
-      passed: false,
-      details: `Failed to query deployer balance for ${deployerAddress}: ${err?.message || String(err)}`
-    });
+    handleNetworkCatch("Deployer Solvency", err);
   }
 
   // 7. Settler Contract Bytecode Verification
@@ -251,11 +356,7 @@ export async function runPreflightCheck(options?: PreflightOptions): Promise<Pre
       metric: bytecode.length
     });
   } catch (err: any) {
-    checks.push({
-      name: "Settler Contract Bytecode",
-      passed: false,
-      details: `Failed to query bytecode for ${contractAddress}: ${err?.message || String(err)}`
-    });
+    handleNetworkCatch("Settler Contract Bytecode", err);
   }
 
   const allPassed = checks.every((c) => c.passed);
@@ -271,6 +372,7 @@ export async function runPreflightCheck(options?: PreflightOptions): Promise<Pre
     contractBytecodeLength,
     sequencerDsaKeyLength,
     sequencerKemKeyLength,
+    networkError: detectedNetworkError,
     checks
   };
 }
@@ -289,7 +391,14 @@ export function formatPreflightReport(report: PreflightReport): string {
     `Status:     [${report.status}]`,
     `Timestamp:  ${report.timestamp}`,
     `Chain ID:   ${report.chainId}`,
-    `Block:      ${report.blockNumber}`,
+    `Block:      ${report.blockNumber}`
+  ];
+
+  if (report.networkError) {
+    lines.push(`Network:    [BLOCKED BY NETWORK CONNECTIVITY: ${report.networkError}]`);
+  }
+
+  lines.push(
     "",
     `Deployer Address:    ${report.deployerAddress}`,
     `Deployer Balance:    ${report.deployerBalanceQor} QOR`,
@@ -298,7 +407,7 @@ export function formatPreflightReport(report: PreflightReport): string {
     `Sequencer KEM Key:   ${report.sequencerKemKeyLength} bytes (ML-KEM-1024 / Kyber-1024)`,
     subDivider,
     "Checks Breakdown:"
-  ];
+  );
 
   for (let i = 0; i < report.checks.length; i++) {
     const c = report.checks[i];

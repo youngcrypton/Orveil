@@ -6,10 +6,16 @@ import {
   deriveEvmAccount,
   evmToQor,
   buildRegisterPqcKeyMsg,
-  openEvmWindowMsg,
   EthNativeSigner
 } from "@qorechain/sdk";
 import { pqKeyFromSeed, signProofOfPossession } from "@qorechain/qoresign";
+import {
+  DEFAULT_EVM_WINDOW_MAX_TXS,
+  DEFAULT_EVM_WINDOW_MAX_VALUE_UQOR,
+  DEFAULT_EVM_WINDOW_COSMOS_FEE_UQOR,
+  DEFAULT_EVM_WINDOW_COSMOS_GAS,
+  buildEvmWindowOpenParams
+} from "./lib/safetyGuards";
 
 dotenv.config();
 
@@ -159,11 +165,11 @@ async function main() {
 
   // STEP 2: Open EVM Authorization Window
   console.log("--- STEP 2: Opening EVM Authorization Window (Hybrid Signature) ---");
-  const windowMsg = openEvmWindowMsg({
+  const windowMsg = buildEvmWindowOpenParams({
     sender: cosmosAddress,
-    blocks: 15000,
-    maxTxs: 1000,
-    maxValue: 100000000000000000000n // 100 QOR
+    blocks: 15000n,
+    maxTxs: DEFAULT_EVM_WINDOW_MAX_TXS,
+    maxValueUqor: DEFAULT_EVM_WINDOW_MAX_VALUE_UQOR // 100,000,000 uqor = 100 QOR
   });
 
   const hybridSigner = new EthNativeSigner(
@@ -180,7 +186,10 @@ async function main() {
     chainId: CHAIN_ID,
     accountNumber,
     sequence,
-    fee: { amount: [{ denom: "uqor", amount: "200000" }], gas: "1000000" },
+    fee: {
+      amount: [{ denom: "uqor", amount: DEFAULT_EVM_WINDOW_COSMOS_FEE_UQOR.toString() }],
+      gas: DEFAULT_EVM_WINDOW_COSMOS_GAS.toString()
+    },
     messages: [windowMsg],
     signBytesVersion: "v2" as any
   };
