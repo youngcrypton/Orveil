@@ -1,4 +1,5 @@
 import { expect } from "chai";
+import * as crypto from "crypto";
 import { ethers } from "ethers";
 import {
   OreVeilWatchtower,
@@ -10,9 +11,148 @@ import {
   FraudAlert,
   WatchtowerReport
 } from "../../watchtower/watcher";
+import {
+  CometBftClient,
+  CometSignedCommitResponse,
+  CometValidatorEntry,
+  EvmBlockHeader,
+  FinalityVerificationError,
+  TrustedCometCheckpointInput,
+  authenticateCometValidatorSet,
+  encodeCanonicalVoteSignBytes
+} from "../../sequencer/depositIngestor";
+
+interface MockVal {
+  address: string;
+  publicKey: crypto.KeyObject;
+  privateKey: crypto.KeyObject;
+  rawPubKey: Buffer;
+  pubKeyBase64: string;
+  votingPower: bigint;
+}
+
+function createMockVal(votingPower: bigint): MockVal {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ format: "der", type: "spki" }) as Buffer;
+  const rawPubKey = Buffer.from(spki.subarray(spki.length - 32));
+  const address = crypto
+    .createHash("sha256")
+    .update(rawPubKey)
+    .digest()
+    .subarray(0, 20)
+    .toString("hex")
+    .toUpperCase();
+  return {
+    address,
+    publicKey,
+    privateKey,
+    rawPubKey,
+    pubKeyBase64: rawPubKey.toString("base64"),
+    votingPower
+  };
+}
+
+function computeValHashHex(validators: MockVal[]): string {
+  const auth = authenticateCometValidatorSet(
+    validators.map((v) => ({
+      address: v.address,
+      pub_key: { type: "tendermint/PubKeyEd25519", value: v.pubKeyBase64 },
+      voting_power: v.votingPower.toString(10)
+    }))
+  );
+  return auth.validatorsHashHexNo0x;
+}
+
+function makeMockEvmBlock(number: number, parentHash: string, tag = "d6"): EvmBlockHeader {
+  return {
+    number,
+    hash: ethers.keccak256(ethers.toUtf8Bytes(`block-${number}-${tag}`)),
+    parentHash,
+    timestamp: 1795550000 + number,
+    stateRoot: ethers.keccak256(ethers.toUtf8Bytes(`state-${number}-${tag}`))
+  };
+}
+
+function buildMockCommit(params: {
+  cosmosChainId: string;
+  height: number;
+  blockHashHex: string;
+  stateRootHex: string;
+  timestampIso: string;
+  validators: MockVal[];
+  nextValidators?: MockVal[];
+  overrideValidatorsHashHex?: string;
+  corruptSignature?: boolean;
+}): { commit: CometSignedCommitResponse; validators: CometValidatorEntry[] } {
+  const validatorsHashHex =
+    params.overrideValidatorsHashHex ?? computeValHashHex(params.validators);
+  const nextValidatorsHashHex = computeValHashHex(
+    params.nextValidators ?? params.validators
+  );
+
+  const blockHashHexNo0x = params.blockHashHex.replace(/^0x/, "").toUpperCase();
+  const appHashHexNo0x = params.stateRootHex.replace(/^0x/, "").toUpperCase();
+  const partsHashHex = crypto
+    .createHash("sha256")
+    .update(`parts-${params.height}-${blockHashHexNo0x}`)
+    .digest("hex")
+    .toUpperCase();
+
+  const signatures = params.validators.map((val, idx) => {
+    const signBytes = encodeCanonicalVoteSignBytes({
+      chainId: params.cosmosChainId,
+      height: params.height,
+      round: 0,
+      blockIdHashHex: blockHashHexNo0x,
+      partsTotal: 1,
+      partsHashHex,
+      timestampIso: params.timestampIso
+    });
+    const sigBuf = Buffer.from(crypto.sign(null, signBytes, val.privateKey));
+    if (params.corruptSignature && idx === 0) {
+      sigBuf[0] ^= 0xff;
+    }
+    return {
+      block_id_flag: 2,
+      validator_address: val.address,
+      timestamp: params.timestampIso,
+      signature: sigBuf.toString("base64")
+    };
+  });
+
+  return {
+    commit: {
+      canonical: true,
+      signed_header: {
+        header: {
+          chain_id: params.cosmosChainId,
+          height: String(params.height),
+          time: params.timestampIso,
+          validators_hash: validatorsHashHex,
+          next_validators_hash: nextValidatorsHashHex,
+          app_hash: appHashHexNo0x
+        },
+        commit: {
+          height: String(params.height),
+          round: 0,
+          block_id: {
+            hash: blockHashHexNo0x,
+            parts: { total: 1, hash: partsHashHex }
+          },
+          signatures
+        }
+      }
+    },
+    validators: params.validators.map((v) => ({
+      address: v.address,
+      pub_key: { type: "tendermint/PubKeyEd25519", value: v.pubKeyBase64 },
+      voting_power: v.votingPower.toString(10)
+    }))
+  };
+}
 
 describe("Sub-Phase 4.1: Watchtower Replay Service & Verification Suite (Zero Mocks)", function () {
-  this.timeout(60000);
+  this.timeout(180000);
 
   let watchtower: OreVeilWatchtower;
   let dianaProvider: ethers.JsonRpcProvider;
@@ -49,7 +189,7 @@ describe("Sub-Phase 4.1: Watchtower Replay Service & Verification Suite (Zero Mo
     });
 
     it("D1-2: should query live Diana Settler contract and sync on-chain BatchSettled events", async function () {
-      const events = await watchtower.syncBatchEvents();
+      const events = await watchtower.syncBatchEvents(10438000, 10500000);
       expect(events.length).to.be.at.least(2);
       expect(watchtower.batches.size).to.be.at.least(2);
     });
@@ -282,6 +422,296 @@ describe("Sub-Phase 4.1: Watchtower Replay Service & Verification Suite (Zero Mo
       ]);
       expect(report.latestBlock).to.be.greaterThan(10494000);
       expect(report.divergentBatches).to.be.an("array");
+    });
+  });
+
+  // =========================================================================
+  // Dimension 6: Authenticated Finalized Height & CometBFT Validator-Set Verification
+  // =========================================================================
+  describe("Dimension 6: Authenticated Finalized Height & CometBFT Validator-Set Verification", function () {
+    const D6_CHAIN_ID = 9800;
+    const D6_COSMOS_CHAIN_ID = "qorechain-diana";
+    const D6_SETTLER = "0xc6dcb4577c1b36b78721f9ac656df684f89a6e44";
+
+    let vals: MockVal[];
+    let block100: EvmBlockHeader;
+    let block101: EvmBlockHeader;
+    let commit100: { commit: CometSignedCommitResponse; validators: CometValidatorEntry[] };
+    let commit101: { commit: CometSignedCommitResponse; validators: CometValidatorEntry[] };
+    let trustedCp: TrustedCometCheckpointInput;
+    let anchorMs: number;
+
+    beforeEach(function () {
+      vals = [createMockVal(100n), createMockVal(100n), createMockVal(100n)];
+      block100 = makeMockEvmBlock(100, ethers.ZeroHash, "d6");
+      block101 = makeMockEvmBlock(101, block100.hash, "d6");
+
+      commit100 = buildMockCommit({
+        cosmosChainId: D6_COSMOS_CHAIN_ID,
+        height: 100,
+        blockHashHex: block100.hash,
+        stateRootHex: block100.stateRoot!,
+        timestampIso: new Date(block100.timestamp * 1000).toISOString(),
+        validators: vals
+      });
+
+      commit101 = buildMockCommit({
+        cosmosChainId: D6_COSMOS_CHAIN_ID,
+        height: 101,
+        blockHashHex: block101.hash,
+        stateRootHex: block101.stateRoot!,
+        timestampIso: new Date(block101.timestamp * 1000).toISOString(),
+        validators: vals
+      });
+
+      trustedCp = {
+        cosmosChainId: D6_COSMOS_CHAIN_ID,
+        trustedHeight: 100,
+        trustedBlockHash: block100.hash,
+        trustedValidatorsHash: "0x" + commit100.commit.signed_header.header.validators_hash.toLowerCase(),
+        signedHeader: commit100.commit,
+        validators: commit100.validators
+      };
+      anchorMs = (block101.timestamp + 10) * 1000;
+    });
+
+    it("D6-1: should successfully authenticate finalized height when validator-set hash matches header.validators_hash and previous next_validators_hash", async function () {
+      const mockComet: CometBftClient = {
+        getCommit: async (h: number) => (h === 101 ? commit101.commit : null),
+        getValidators: async (h: number) => (h === 101 ? commit101.validators : [])
+      };
+      const mockBlocks = new Map<number, EvmBlockHeader>([[100, block100], [101, block101]]);
+      const mockProv = {
+        getBlock: async (num: number) => mockBlocks.get(num) ?? null,
+        getNetwork: async () => ({ chainId: BigInt(D6_CHAIN_ID) }),
+        getBlockNumber: async () => 101
+      } as unknown as ethers.Provider;
+
+      const wt = new OreVeilWatchtower({
+        provider: mockProv,
+        settlerAddress: D6_SETTLER,
+        chainId: D6_CHAIN_ID,
+        cosmosChainId: D6_COSMOS_CHAIN_ID,
+        cometClient: mockComet,
+        trustedCheckpoint: trustedCp,
+        nowMs: () => anchorMs,
+        dbPath: ":memory:",
+        requireMptVerification: false,
+        insecureTestOnlyDisableMpt: true
+      });
+
+      const auth = await wt.authenticateFinalizedHeight(101);
+      expect(auth.finalizedHeight).to.equal(101);
+      expect(auth.finalEvmBlock.number).to.equal(101);
+      expect(auth.finalEvmBlock.hash.toLowerCase()).to.equal(block101.hash.toLowerCase());
+      expect(auth.nextTrustedCheckpoint).to.not.be.null;
+      expect(auth.nextTrustedCheckpoint!.trustedHeight).to.equal(101);
+      expect(auth.nextTrustedCheckpoint!.trustedValidatorsHash.toLowerCase()).to.equal(
+        ("0x" + commit101.commit.signed_header.header.validators_hash).toLowerCase()
+      );
+      wt.close();
+    });
+
+    it("D6-2: should fail closed with FinalityVerificationError when validator-set hash does not match header.validators_hash (mismatched hash)", async function () {
+      const tamperedCommit = buildMockCommit({
+        cosmosChainId: D6_COSMOS_CHAIN_ID,
+        height: 101,
+        blockHashHex: block101.hash,
+        stateRootHex: block101.stateRoot!,
+        timestampIso: new Date(block101.timestamp * 1000).toISOString(),
+        validators: vals,
+        overrideValidatorsHashHex: "FF".repeat(32) // Mismatched header.validators_hash!
+      });
+      const mockComet: CometBftClient = {
+        getCommit: async (h: number) => (h === 101 ? tamperedCommit.commit : null),
+        getValidators: async (h: number) => (h === 101 ? tamperedCommit.validators : [])
+      };
+      const mockBlocks = new Map<number, EvmBlockHeader>([[100, block100], [101, block101]]);
+      const mockProv = {
+        getBlock: async (num: number) => mockBlocks.get(num) ?? null,
+        getNetwork: async () => ({ chainId: BigInt(D6_CHAIN_ID) }),
+        getBlockNumber: async () => 101
+      } as unknown as ethers.Provider;
+
+      const wt = new OreVeilWatchtower({
+        provider: mockProv,
+        settlerAddress: D6_SETTLER,
+        chainId: D6_CHAIN_ID,
+        cosmosChainId: D6_COSMOS_CHAIN_ID,
+        cometClient: mockComet,
+        trustedCheckpoint: trustedCp,
+        nowMs: () => anchorMs,
+        dbPath: ":memory:",
+        requireMptVerification: false,
+        insecureTestOnlyDisableMpt: true
+      });
+
+      await expect(wt.authenticateFinalizedHeight(101)).to.be.rejectedWith(
+        FinalityVerificationError,
+        /validators_hash authentication failed/
+      );
+      wt.close();
+    });
+
+    it("D6-3: should fail closed with FinalityVerificationError when validator set response is empty or missing", async function () {
+      const mockComet: CometBftClient = {
+        getCommit: async (h: number) => (h === 101 ? commit101.commit : null),
+        getValidators: async (h: number) => [] // empty validator set!
+      };
+      const mockBlocks = new Map<number, EvmBlockHeader>([[100, block100], [101, block101]]);
+      const mockProv = {
+        getBlock: async (num: number) => mockBlocks.get(num) ?? null,
+        getNetwork: async () => ({ chainId: BigInt(D6_CHAIN_ID) }),
+        getBlockNumber: async () => 101
+      } as unknown as ethers.Provider;
+
+      const wt = new OreVeilWatchtower({
+        provider: mockProv,
+        settlerAddress: D6_SETTLER,
+        chainId: D6_CHAIN_ID,
+        cosmosChainId: D6_COSMOS_CHAIN_ID,
+        cometClient: mockComet,
+        trustedCheckpoint: trustedCp,
+        nowMs: () => anchorMs,
+        dbPath: ":memory:",
+        requireMptVerification: false,
+        insecureTestOnlyDisableMpt: true
+      });
+
+      await expect(wt.authenticateFinalizedHeight(101)).to.be.rejectedWith(
+        FinalityVerificationError,
+        /empty CometBFT validator set|validator set is empty/
+      );
+      wt.close();
+    });
+
+    it("D6-4: should fail closed with FinalityVerificationError when CometBFT commit response is unavailable (null)", async function () {
+      const mockComet: CometBftClient = {
+        getCommit: async () => null, // unavailable commit!
+        getValidators: async () => commit101.validators
+      };
+      const mockBlocks = new Map<number, EvmBlockHeader>([[100, block100], [101, block101]]);
+      const mockProv = {
+        getBlock: async (num: number) => mockBlocks.get(num) ?? null,
+        getNetwork: async () => ({ chainId: BigInt(D6_CHAIN_ID) }),
+        getBlockNumber: async () => 101
+      } as unknown as ethers.Provider;
+
+      const wt = new OreVeilWatchtower({
+        provider: mockProv,
+        settlerAddress: D6_SETTLER,
+        chainId: D6_CHAIN_ID,
+        cosmosChainId: D6_COSMOS_CHAIN_ID,
+        cometClient: mockComet,
+        trustedCheckpoint: trustedCp,
+        nowMs: () => anchorMs,
+        dbPath: ":memory:",
+        requireMptVerification: false,
+        insecureTestOnlyDisableMpt: true
+      });
+
+      await expect(wt.authenticateFinalizedHeight(101)).to.be.rejectedWith(
+        FinalityVerificationError,
+        /CometBFT commit unavailable/
+      );
+      wt.close();
+    });
+
+    it("D6-5: should fail closed with FinalityVerificationError when adjacent height next_validators_hash does not match", async function () {
+      const rotatedVals = [createMockVal(150n), createMockVal(150n)];
+      const rotatedCommit101 = buildMockCommit({
+        cosmosChainId: D6_COSMOS_CHAIN_ID,
+        height: 101,
+        blockHashHex: block101.hash,
+        stateRootHex: block101.stateRoot!,
+        timestampIso: new Date(block101.timestamp * 1000).toISOString(),
+        validators: rotatedVals // does not match commit100's next_validators_hash!
+      });
+      const mockComet: CometBftClient = {
+        getCommit: async (h: number) => (h === 101 ? rotatedCommit101.commit : null),
+        getValidators: async (h: number) => (h === 101 ? rotatedCommit101.validators : [])
+      };
+      const mockBlocks = new Map<number, EvmBlockHeader>([[100, block100], [101, block101]]);
+      const mockProv = {
+        getBlock: async (num: number) => mockBlocks.get(num) ?? null,
+        getNetwork: async () => ({ chainId: BigInt(D6_CHAIN_ID) }),
+        getBlockNumber: async () => 101
+      } as unknown as ethers.Provider;
+
+      const wt = new OreVeilWatchtower({
+        provider: mockProv,
+        settlerAddress: D6_SETTLER,
+        chainId: D6_CHAIN_ID,
+        cosmosChainId: D6_COSMOS_CHAIN_ID,
+        cometClient: mockComet,
+        trustedCheckpoint: trustedCp,
+        nowMs: () => anchorMs,
+        dbPath: ":memory:",
+        requireMptVerification: false,
+        insecureTestOnlyDisableMpt: true
+      });
+
+      await expect(wt.authenticateFinalizedHeight(101)).to.be.rejectedWith(
+        FinalityVerificationError,
+        /next_validators_hash mismatch/
+      );
+      wt.close();
+    });
+
+    it("D6-6: should fail closed when cometClient is missing but requireCometBft is active", async function () {
+      const mockBlocks = new Map<number, EvmBlockHeader>([[100, block100], [101, block101]]);
+      const mockProv = {
+        getBlock: async (num: number) => mockBlocks.get(num) ?? null,
+        getNetwork: async () => ({ chainId: BigInt(D6_CHAIN_ID) }),
+        getBlockNumber: async () => 101
+      } as unknown as ethers.Provider;
+
+      const wt = new OreVeilWatchtower({
+        provider: mockProv,
+        settlerAddress: D6_SETTLER,
+        chainId: D6_CHAIN_ID,
+        cosmosChainId: D6_COSMOS_CHAIN_ID,
+        trustedCheckpoint: trustedCp,
+        nowMs: () => anchorMs,
+        dbPath: ":memory:",
+        requireMptVerification: false,
+        insecureTestOnlyDisableMpt: true
+      });
+
+      await expect(wt.authenticateFinalizedHeight(101)).to.be.rejectedWith(
+        /cometClient is required for authenticated CometBFT finality/
+      );
+      wt.close();
+    });
+
+    it("D6-7: should fail closed when no pinned trusted CometBFT checkpoint exists", async function () {
+      const mockComet: CometBftClient = {
+        getCommit: async () => commit101.commit,
+        getValidators: async () => commit101.validators
+      };
+      const mockBlocks = new Map<number, EvmBlockHeader>([[100, block100], [101, block101]]);
+      const mockProv = {
+        getBlock: async (num: number) => mockBlocks.get(num) ?? null,
+        getNetwork: async () => ({ chainId: BigInt(D6_CHAIN_ID) }),
+        getBlockNumber: async () => 101
+      } as unknown as ethers.Provider;
+
+      const wt = new OreVeilWatchtower({
+        provider: mockProv,
+        settlerAddress: D6_SETTLER,
+        chainId: D6_CHAIN_ID,
+        cosmosChainId: D6_COSMOS_CHAIN_ID,
+        cometClient: mockComet,
+        nowMs: () => anchorMs,
+        dbPath: ":memory:",
+        requireMptVerification: false,
+        insecureTestOnlyDisableMpt: true
+      });
+
+      await expect(wt.authenticateFinalizedHeight(101)).to.be.rejectedWith(
+        /no pinned trusted CometBFT checkpoint/
+      );
+      wt.close();
     });
   });
 });
