@@ -15,6 +15,7 @@ import {
   OffchainRollupPipeline,
   TraderIdentity
 } from "./lib/offchainPipeline";
+import { registerTokenDecimals } from "../sequencer/matchingEngine";
 import {
   BatchSequencer,
   BatchCommitmentPayload,
@@ -45,6 +46,8 @@ interface CliArgs {
   dryRun: boolean;
   broadcast: boolean;
   autoConfirm: boolean;
+  v2: boolean;
+  mldsaOrders: boolean;
   help: boolean;
 }
 
@@ -54,6 +57,8 @@ function parseCliArgs(): CliArgs {
     dryRun: false,
     broadcast: false,
     autoConfirm: false,
+    v2: false,
+    mldsaOrders: false,
     help: false
   };
 
@@ -64,6 +69,10 @@ function parseCliArgs(): CliArgs {
       cliArgs.broadcast = true;
     } else if (arg === "--yes" || arg === "-y") {
       cliArgs.autoConfirm = true;
+    } else if (arg === "--v2") {
+      cliArgs.v2 = true;
+    } else if (arg === "--mldsa-orders") {
+      cliArgs.mldsaOrders = true;
     } else if (arg === "--help" || arg === "-h") {
       cliArgs.help = true;
     }
@@ -75,6 +84,22 @@ function parseCliArgs(): CliArgs {
   }
 
   return cliArgs;
+}
+
+function resolveDemoSettlerAddress(useV2Flag: boolean): string {
+  const envV2 = process.env.OREVEIL_SETTLER_V2_ADDRESS?.trim();
+  if (envV2 && ethers.isAddress(envV2)) {
+    return ethers.getAddress(envV2);
+  }
+  if (useV2Flag) {
+    const v2Path = path.join(process.cwd(), "deployments", "diana-v2.json");
+    if (!fs.existsSync(v2Path)) {
+      throw new Error(`--v2 requested but ${v2Path} does not exist`);
+    }
+    const meta = JSON.parse(fs.readFileSync(v2Path, "utf8"));
+    return ethers.getAddress(meta.contractAddress);
+  }
+  return DEFAULT_SETTLER_ADDRESS;
 }
 
 function printUsage(): void {
@@ -178,6 +203,8 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
+  const targetSettlerAddress = resolveDemoSettlerAddress(cliArgs.v2);
+
   console.log([
     "================================================================================",
     "       OREVEIL: POST-QUANTUM FREQUENT BATCH AUCTION (FBA) ROLLUP RUNNER         ",
@@ -186,7 +213,7 @@ async function main(): Promise<void> {
   ].join("\n"));
 
   console.log(` Operational Mode: ${cliArgs.broadcast ? "METHOD 2 (LIVE BROADCAST)" : "METHOD 1 (DRY-RUN REHEARSAL)"}`);
-  console.log(` Target Settler   : ${DEFAULT_SETTLER_ADDRESS}`);
+  console.log(` Target Settler   : ${targetSettlerAddress}`);
   console.log("--------------------------------------------------------------------------------\n");
 
   const provider = new ethers.JsonRpcProvider(DEFAULT_DIANA_RPC, undefined, {
@@ -197,14 +224,17 @@ async function main(): Promise<void> {
   // STAGE 1: Pre-Flight Launchpad Audit (Layer 1)
   // =========================================================================
   console.log("[Stage 1/7] Executing Pre-Flight Launchpad & Solvency Audit (Layer 1)...");
-  const preflightReport = await runPreflightCheck({ provider });
+  const preflightReport = await runPreflightCheck({
+    provider,
+    contractAddress: targetSettlerAddress
+  });
   if (preflightReport.status !== "PASSED") {
     console.error("Launchpad audit failed. Aborting.");
     process.exit(1);
   }
   console.log(` [PASS] Connected to Diana Testnet (Block #${preflightReport.blockNumber.toLocaleString()})`);
   console.log(` [PASS] Deployer Solvency: ${preflightReport.deployerBalanceQor} QOR (Sufficient for gas)`);
-  console.log(` [PASS] Deployed Bytecode: Verified at ${DEFAULT_SETTLER_ADDRESS}\n`);
+  console.log(` [PASS] Deployed Bytecode: Verified at ${targetSettlerAddress}\n`);
 
   // =========================================================================
   // STAGE 2: Confidential Order Ingestion (Layer 2)
@@ -212,11 +242,13 @@ async function main(): Promise<void> {
   console.log("[Stage 2/7] Generating & Sealing Confidential Orders (Layer 2)...");
   const pipeline = new OffchainRollupPipeline({
     chainId: DIANA_CHAIN_ID,
-    settlerAddress: DEFAULT_SETTLER_ADDRESS
+    settlerAddress: targetSettlerAddress
   });
 
   const baseToken = "0x5555555555555555555555555555555555555555"; // fETH
   const quoteToken = "0x6666666666666666666666666666666666666666"; // fUSD
+  registerTokenDecimals(baseToken, 18);
+  registerTokenDecimals(quoteToken, 18);
 
   const alice = OffchainRollupPipeline.createDeterministicTrader("alice", [
     { asset: quoteToken, amount: 10_000_000_000n } // 10,000 fUSD (6 decimals)
@@ -260,15 +292,45 @@ async function main(): Promise<void> {
   // STAGE 3: FBA Auction Clearing & Zero-Wei Conservation (Layer 2)
   // =========================================================================
   console.log("[Stage 3/7] Decapsulating Orders & Executing FBA Uniform Clearing (Layer 2)...");
-  const settler = OreVeilSettler__factory.connect(DEFAULT_SETTLER_ADDRESS, provider);
+  const settler = OreVeilSettler__factory.connect(targetSettlerAddress, provider);
   const onChainLatestBatchId = Number(await settler.latestBatchId());
   const onChainLatestStateRoot = await settler.latestStateRoot();
+  const isV2Target =
+    cliArgs.v2 || targetSettlerAddress.toLowerCase() !== DEFAULT_SETTLER_ADDRESS.toLowerCase();
+  let depositCutoff: { blockNumber: number; blockHash: string } | undefined;
+  let trustedFeeVault: string | undefined;
+  if (isV2Target) {
+    const latestBlockNum = await provider.getBlockNumber();
+    const latestBlockObj = await provider.getBlock(latestBlockNum);
+    if (latestBlockObj?.hash) {
+      depositCutoff = { blockNumber: latestBlockNum, blockHash: latestBlockObj.hash };
+    }
+    trustedFeeVault = await settler.trustedFeeVault();
+  }
+
+  let traderDsaKeypairs: Map<string, { publicKey: Uint8Array; secretKey: Uint8Array }> | undefined;
+  if (cliArgs.mldsaOrders) {
+    const { pqKeyFromSeed } = await import("@qorechain/qoresign");
+    const nodeCrypto = await import("crypto");
+    const aliceDsa = pqKeyFromSeed(nodeCrypto.randomBytes(32));
+    const bobDsa = pqKeyFromSeed(nodeCrypto.randomBytes(32));
+    traderDsaKeypairs = new Map([
+      [alice.address.toLowerCase(), aliceDsa],
+      [bob.address.toLowerCase(), bobDsa]
+    ]);
+  }
 
   const targetBatchId = onChainLatestBatchId + 1;
 
   const batchResult = await pipeline.processBatch({
     batchId: targetBatchId,
     epochId: 1,
+    provider,
+    settlerAddress: targetSettlerAddress,
+    feeVault: trustedFeeVault,
+    depositCutoff,
+    orderAuthMode: cliArgs.mldsaOrders ? "mldsa" : "eip712",
+    traderDsaKeypairs,
     baseToken,
     quoteToken,
     orders: [aliceOrder, bobOrder],
@@ -288,14 +350,19 @@ async function main(): Promise<void> {
   // =========================================================================
   console.log("[Stage 4/7] Generating NIST FIPS 204 (ML-DSA-87) Batch Signature (Layer 2)...");
   
-  // Assemble commitment matching live on-chain latestStateRoot
+  // Assemble V2 commitment matching live on-chain latestStateRoot and DA payload header
   const commitmentHash = BatchSequencer.computeCommitmentHash(
     DIANA_CHAIN_ID,
+    targetSettlerAddress,
     targetBatchId,
     onChainLatestStateRoot,
     batchResult.executionResult.newStateRoot,
     batchResult.executionResult.withdrawalRoot,
-    batchResult.executionResult.dataHash
+    batchResult.executionResult.dataHash,
+    trustedFeeVault,
+    depositCutoff ? BigInt(depositCutoff.blockNumber) : undefined,
+    depositCutoff?.blockHash,
+    batchResult.executionResult.postAccountCount ?? 0
   );
 
   const signature = pipeline.sequencer.signCommitment(commitmentHash);
@@ -306,6 +373,8 @@ async function main(): Promise<void> {
     newStateRoot: batchResult.executionResult.newStateRoot,
     withdrawalRoot: batchResult.executionResult.withdrawalRoot,
     dataHash: batchResult.executionResult.dataHash,
+    daPayload: batchResult.commitmentPayload.daPayload,
+    settlerAddress: targetSettlerAddress,
     commitmentHash,
     signature,
     chainId: DIANA_CHAIN_ID
@@ -328,7 +397,10 @@ async function main(): Promise<void> {
   // STAGE 6: METHOD 1 — Non-Destructive Pre-Flight Simulation (Layer 4)
   // =========================================================================
   console.log("[Stage 6/7] Simulating settleBatch via EVM staticCall on Diana Testnet (Layer 4)...");
-  const dryRunReport = await simulateBatchSettlement(commitmentPayload, { provider });
+  const dryRunReport = await simulateBatchSettlement(commitmentPayload, {
+    provider,
+    settlerAddress: targetSettlerAddress
+  });
   assertBatchReadyForBroadcast(dryRunReport);
 
   console.log(formatDryRunReport(dryRunReport));
@@ -367,6 +439,7 @@ async function main(): Promise<void> {
   console.log(" Broadcasting transaction to Diana mempool...");
   const broadcastResult = await broadcastBatchSettlement(commitmentPayload, {
     provider,
+    settlerAddress: targetSettlerAddress,
     confirmations: 1
   });
 

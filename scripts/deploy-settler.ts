@@ -1,15 +1,28 @@
 import { ethers } from "hardhat";
 import * as fs from "fs";
 import * as path from "path";
-import * as crypto from "crypto";
-import { pqKeyFromSeed, ML_DSA_87_PUBLIC_KEY_LENGTH } from "@qorechain/qoresign";
+import { evmToQor } from "@qorechain/sdk";
+import { runPreflightCheck, formatPreflightReport } from "./lib/preflightCheck";
+import { queryEvmWindowStatus } from "./lib/safetyGuards";
+import {
+  APPROVED_DEPLOYER_ADDRESS,
+  assertApprovedDeployer,
+  assertNoExistingV2Deployment,
+  writeV2DeploymentArtifact,
+  V2DeploymentArtifact
+} from "./lib/deploymentGuards";
 
 async function main() {
+  const dryRun = process.env.OREVEIL_DRY_RUN === "true";
   console.log("============================================================");
-  console.log("  OreVeil: Diana Testnet Settlement Vault Deployment (Sub-Phase 1.2)");
+  console.log(`  OreVeil: Diana Testnet Settlement Vault Deployment (V2) [${dryRun ? "DRY_RUN" : "BROADCAST"}]`);
   console.log("============================================================\n");
 
-  // 1. Pre-flight Checks & Network Verification
+  // 0. Duplicate V2 Deployment Guard (never overwrite deployments/diana-v2.json or touch V1 diana.json)
+  const deploymentsDir = path.join(__dirname, "..", "deployments");
+  assertNoExistingV2Deployment(deploymentsDir);
+
+  // 1. Verify Network (Diana 9800) and Approved Deployer Signer BEFORE preflight or any signing
   const network = await ethers.provider.getNetwork();
   console.log(`Target Network Chain ID: ${network.chainId.toString()}`);
   if (network.chainId !== 9800n) {
@@ -20,8 +33,37 @@ async function main() {
   if (!deployer) {
     throw new Error("No deployer signer available. Please check DEPLOYER_PRIVATE_KEY in .env");
   }
+  const approvedDeployer =
+    process.env.OREVEIL_APPROVED_DEPLOYER?.trim() || APPROVED_DEPLOYER_ADDRESS;
+  const deployerAddress = assertApprovedDeployer(deployer.address, approvedDeployer);
+  console.log(`Approved Deployer Verified:  ${deployerAddress}`);
 
-  const deployerAddress = deployer.address;
+  // 2. Comprehensive Pre-flight Audit & Cryptographic Parity Check against actual signer
+  console.log("Executing comprehensive pre-flight verification...");
+  const preflightReport = await runPreflightCheck({
+    chainId: 9800,
+    deployerAddress,
+    minBalanceQor: ethers.parseEther("5.0")
+  });
+  console.log("\n" + formatPreflightReport(preflightReport) + "\n");
+
+  if (preflightReport.status !== "PASSED") {
+    throw new Error(
+      `Deployment aborted: Pre-flight audit FAILED. Resolve reported issues before deploying to Diana.`
+    );
+  }
+
+  // 3. Diana EVM Authorization Window Audit for actual signer
+  console.log("Auditing Diana EVM authorization window status on Cosmos consensus...");
+  const windowReport = await queryEvmWindowStatus({ address: evmToQor(deployerAddress) });
+  console.log(`Deployer EVM Authorization Window: [${windowReport.statusText}]\n`);
+  if (!windowReport.live) {
+    throw new Error(
+      `Deployment aborted: Deployer EVM authorization window on Diana is ${windowReport.statusText}. ` +
+      `Reopen the authorization window via scripts/reopen-evm-window.ts --broadcast before broadcasting transactions.`
+    );
+  }
+
   const balanceWei = await ethers.provider.getBalance(deployerAddress);
   const balanceQor = ethers.formatEther(balanceWei);
   console.log(`Deployer Address (EVM Hex):  ${deployerAddress}`);
@@ -33,46 +75,10 @@ async function main() {
     );
   }
 
-  // 2. Setup Sequencer ML-DSA-87 Identity
-  const deploymentsDir = path.join(__dirname, "..", "deployments");
+  // 2. Ensure deployments directory exists (Deployer only; sequencer keys stay strictly separate)
   if (!fs.existsSync(deploymentsDir)) {
     fs.mkdirSync(deploymentsDir, { recursive: true });
   }
-
-  const keyPath = path.join(deploymentsDir, "sequencer-key.json");
-  let keypair: { algorithmId: string; publicKey: Uint8Array; secretKey: Uint8Array };
-  let seedHex: string;
-
-  if (fs.existsSync(keyPath)) {
-    console.log("Loading existing sequencer key from deployments/sequencer-key.json...");
-    const saved = JSON.parse(fs.readFileSync(keyPath, "utf8"));
-    const seed = Buffer.from(saved.seed.replace("0x", ""), "hex");
-    keypair = pqKeyFromSeed(seed);
-    seedHex = saved.seed;
-  } else {
-    console.log("Generating fresh NIST FIPS 204 (ML-DSA-87) Sequencer Identity...");
-    const seed = crypto.randomBytes(32);
-    keypair = pqKeyFromSeed(seed);
-    seedHex = "0x" + seed.toString("hex");
-
-    const keyData = {
-      algorithmId: keypair.algorithmId,
-      seed: seedHex,
-      publicKey: "0x" + Buffer.from(keypair.publicKey).toString("hex"),
-      secretKey: "0x" + Buffer.from(keypair.secretKey).toString("hex"),
-      createdAt: new Date().toISOString()
-    };
-    fs.writeFileSync(keyPath, JSON.stringify(keyData, null, 2), "utf8");
-    console.log("Sequencer key persisted securely to deployments/sequencer-key.json (git-ignored).\n");
-  }
-
-  if (keypair.publicKey.length !== ML_DSA_87_PUBLIC_KEY_LENGTH) {
-    throw new Error(
-      `Invalid ML-DSA-87 public key length: expected ${ML_DSA_87_PUBLIC_KEY_LENGTH}, got ${keypair.publicKey.length}`
-    );
-  }
-  const pubKeyHex = "0x" + Buffer.from(keypair.publicKey).toString("hex");
-  console.log(`Sequencer Public Key:        ${pubKeyHex.substring(0, 34)}... (${keypair.publicKey.length} bytes)\n`);
 
   // 3. Gas Price Floor Assertion
   const feeData = await ethers.provider.getFeeData();
@@ -82,12 +88,19 @@ async function main() {
     : minFloor;
   console.log(`Calculated Gas Price:        ${gasPrice.toString()} wei (${ethers.formatUnits(gasPrice, "gwei")} gwei)`);
 
-  // 4. Deploy OreVeilSettler
+  // 4. Deploy OreVeilSettler (V2: single-arg constructor + optional timing configuration)
+  if (dryRun) {
+    console.log("DRY-RUN MODE (OREVEIL_DRY_RUN=true): Skipping deployment broadcast.");
+    console.log(`  Constructor arg (_owner): ${deployerAddress}`);
+    console.log(`  Gas Limit: 5,000,000 | Gas Price: ${ethers.formatUnits(gasPrice, "gwei")} gwei`);
+    return;
+  }
+
   console.log("Broadcasting deployment transaction to QoreChain Diana Testnet...");
   const OreVeilSettlerFactory = await ethers.getContractFactory("OreVeilSettler");
-  const settler = await OreVeilSettlerFactory.deploy(deployerAddress, pubKeyHex, {
+  const settler = await OreVeilSettlerFactory.deploy(deployerAddress, {
     gasPrice,
-    gasLimit: 3_500_000
+    gasLimit: 5_000_000
   });
 
   const deployTx = settler.deploymentTransaction();
@@ -108,23 +121,34 @@ async function main() {
   console.log(`Gas Used:                    ${receipt?.gasUsed?.toString() ?? "N/A"}`);
   console.log(`Block Explorer:              https://explore.qore.network/tx/${txHash}\n`);
 
-  // 5. Persist Deployment Artifacts
-  const deploymentArtifact = {
-    network: "dianaTestnet",
+  // 5. Persist V2 Deployment Artifacts atomically (never overwrite existing V2 or historical V1 deployments/diana.json)
+  const deploymentArtifact: V2DeploymentArtifact = {
+    protocolVersion: "V2",
+    network: "diana",
     chainId: 9800,
     contractAddress,
     deploymentTxHash: txHash,
     deployerAddress,
-    sequencerPublicKey: pubKeyHex,
     blockNumber: receipt?.blockNumber ?? null,
     gasUsed: receipt?.gasUsed?.toString() ?? null,
     timestamp: new Date().toISOString(),
     explorerUrl: `https://explore.qore.network/tx/${txHash}`
   };
 
-  const artifactPath = path.join(deploymentsDir, "diana.json");
-  fs.writeFileSync(artifactPath, JSON.stringify(deploymentArtifact, null, 2), "utf8");
+  const artifactPath = writeV2DeploymentArtifact(deploymentsDir, deploymentArtifact, receipt?.status);
   console.log(`Deployment metadata saved to: ${artifactPath}`);
+
+  console.log("\n------------------------------------------------------------");
+  console.log("  REQUIRED POST-DEPLOYMENT ACTIVATION SEQUENCE (V2):");
+  console.log("------------------------------------------------------------");
+  console.log("  1. Configure Trusted Fee Vault (Owner only):");
+  console.log(`     settler.setTrustedFeeVault(feeVaultAddress)`);
+  console.log("  2. Sequencer PQC Registration (Sequencer only, requires 10 QOR bond):");
+  console.log(`     settler.registerSequencer(mlDsaPubKey, kemKeyHash, refundAddress, { value: 10 QOR })`);
+  console.log("     NOTE: Sequencer PQC key must match on-chain Diana 0x...0a02 registration.");
+  console.log("     If using deployer, use deployments/account-pqc-key.json.");
+  console.log("     If using dedicated sequencer, register key via MsgRegisterPQCKey first.");
+  console.log("------------------------------------------------------------");
 
   console.log("\n============================================================");
   console.log("  HACKATHON PORTAL BADGE SUBMISSION:");

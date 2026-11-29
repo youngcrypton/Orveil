@@ -1,0 +1,110 @@
+{
+  "cosmosChainId": "qorechain-diana",
+  "trustedHeight": 10856571,
+  "trustedBlockHash": "0x23793f3ee191683650cfca75b558c1341959b146dd2f3956e23dea49d12ca7e8",
+  "trustedValidatorsHash": "0xe7138bcdbd5e1e4039315ff5eae2d1863ebd95903356e23650b04fd9e4e2d721",
+  "signedHeader": {
+    "signed_header": {
+      "header": {
+        "version": {
+          "block": "11"
+        },
+        "chain_id": "qorechain-diana",
+        "height": "10856571",
+        "time": "2026-11-27T15:28:27.995582029Z",
+        "last_block_id": {
+          "hash": "97643F7476CC27164CF9932FEA9561BA501CF24C81C3DA08F3A76539AB3CD24B",
+          "parts": {
+            "total": 1,
+            "hash": "39D3DF2E39F33B6EE2355067620371A52521C9028CF591218F9F87F3777D6E45"
+          }
+        },
+        "last_commit_hash": "2546D5862E53641EBEEF9E9F590D078B1C436C6DAB9C7AB5AD46CE8DED39816E",
+        "data_hash": "C0F83D5ADE51D0AEAA204969A65B4742930B5C69C0BB6B8D8ED34C59FBBE2D0E",
+        "validators_hash": "E7138BCDBD5E1E4039315FF5EAE2D1863EBD95903356E23650B04FD9E4E2D721",
+        "next_validators_hash": "E7138BCDBD5E1E4039315FF5EAE2D1863EBD95903356E23650B04FD9E4E2D721",
+        "consensus_hash": "D976051F1620D15880ADD4C6E2D55BE2CCE6FA96426F6BD98D2F4BE80D807DAA",
+        "app_hash": "2218F5D5B20FEF4D807BE77FFF3DEEC708C3D4318FC9CDAFDC9EC62443328D35",
+        "last_results_hash": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
+        "evidence_hash": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
+        "proposer_address": "F8C5270886E3F48D69B6ED182883DA2B8C007346"
+      },
+      "commit": {
+        "height": "10856571",
+        "round": 0,
+        "block_id": {
+          "hash": "23793F3EE191683650CFCA75B558C1341959B146DD2F3956E23DEA49D12CA7E8",
+          "parts": {
+            "total": 1,
+            "hash": "D9A47519B75FFF05C11AD644DACF1F2E2DF22AB8EC1D760C79D9634B92CCFBDE"
+          }
+        },
+        "signatures": [
+          {
+            "block_id_flag": 2,
+            "validator_address": "F8C5270886E3F48D69B6ED182883DA2B8C007346",
+            "timestamp": "2026-11-27T15:28:29.464769742Z",
+            "signature": "dPu8FNPAij3GawYLQr+/gboFnAZ1O7LGvagXHnM19JJAdfNQOobuHZUUgqyunt6DvADNfTs/YlSd0sEyzlGeDg=="
+          },
+          {
+            "block_id_flag": 2,
+            "validator_address": "FE4C8DB92AB1EA49C3BB0828A9442ECB8A864E4F",
+            "timestamp": "2026-11-27T15:28:29.462215262Z",
+            "signature": "lUpGrnDb/w5jsTsCPbzX4g3qXIDWVPJ4MTa0QMRvtA1FA3J2eSLicMQAJf7YfKbUAAyGe+deNPjBbeoSP+KJBQ=="
+          },
+          {
+            "block_id_flag": 2,
+            "validator_address": "1C71353BC87865BE0CD504B96703B2ED7D49253C",
+            "timestamp": "2026-11-27T15:28:29.465118767Z",
+            "signature": "8UVnUQj8EsuG0CEyZTpohlw5tPoBnvxKt6qvEkLZ1gn4VEps/4x2K5NvU8XgDAjxd2Gj4M/LRDtNxGN/ztBcCg=="
+          },
+          {
+            "block_id_flag": 1,
+            "validator_address": "",
+            "timestamp": "0001-01-01T00:00:00Z",
+            "signature": null
+          }
+        ]
+      }
+    },
+    "canonical": false
+  },
+  "validators": [
+    {
+      "address": "F8C5270886E3F48D69B6ED182883DA2B8C007346",
+      "pub_key": {
+        "type": "tendermint/PubKeyEd25519",
+        "value": "37Vukh178calp9Y0SnhKXASbeqkXIcnWlibvxiPsNd4="
+      },
+      "voting_power": "84617684923",
+      "proposer_priority": "-197151186994"
+    },
+    {
+      "address": "FE4C8DB92AB1EA49C3BB0828A9442ECB8A864E4F",
+      "pub_key": {
+        "type": "tendermint/PubKeyEd25519",
+        "value": "tjrbvSScU2eVbM+dsJXvR+LmfY+1cry5qw0rNR2tI5M="
+      },
+      "voting_power": "84517784940",
+      "proposer_priority": "66280224420"
+    },
+    {
+      "address": "1C71353BC87865BE0CD504B96703B2ED7D49253C",
+      "pub_key": {
+        "type": "tendermint/PubKeyEd25519",
+        "value": "EY055fzYCn56onqdB+X7LRzJvY0YYl6qHKzLaoNrsCc="
+      },
+      "voting_power": "84517687300",
+      "proposer_priority": "-8897102043"
+    },
+    {
+      "address": "55AD184F125A302AA77EAA84F514B06B6603CFB9",
+      "pub_key": {
+        "type": "tendermint/PubKeyEd25519",
+        "value": "7reosTwupvzg8br9uxUiY4rfzoOmupe3CfEZ7Jjyrmg="
+      },
+      "voting_power": "84517686010",
+      "proposer_priority": "139768064619"
+    }
+  ]
+}

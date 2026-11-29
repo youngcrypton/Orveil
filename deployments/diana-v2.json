@@ -1,0 +1,12 @@
+{
+  "protocolVersion": "V2",
+  "network": "diana",
+  "chainId": 9800,
+  "contractAddress": "0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0",
+  "deploymentTxHash": "0x0aaccde6140f23f4004b518cd5a78df087859b96d84af3886dd9027ff7d3e45f",
+  "deployerAddress": "0x7DE7d6CC73002f44A76334392555C9A4dDc0B561",
+  "blockNumber": 10845301,
+  "gasUsed": "4445688",
+  "timestamp": "2026-11-27T11:00:47.224Z",
+  "explorerUrl": "https://explore.qore.network/tx/0x0aaccde6140f23f4004b518cd5a78df087859b96d84af3886dd9027ff7d3e45f"
+}

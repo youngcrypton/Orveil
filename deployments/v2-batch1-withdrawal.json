@@ -1,0 +1,16 @@
+{
+  "chainId": 9800,
+  "settlerAddress": "0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0",
+  "batchId": 1,
+  "withdrawalIndex": 0,
+  "recipient": "0x7DE7d6CC73002f44A76334392555C9A4dDc0B561",
+  "asset": "0x0000000000000000000000000000000000000000",
+  "amountWei": "10000000000000000",
+  "withdrawalRoot": "0x738723376291e546fb9663f3bda6c0580ddd3ba9c4e11ff2ffb25fb25015b38d",
+  "newStateRoot": "0x54cd92d56bfdcddc1d225dfbe20026368ca47d92ba91ac4a7ba49388f926e41e",
+  "dataHash": "0xf309739625c4ed881686186f25324f0ae612551676dff842a20e944e2068f117",
+  "leafHash": "0x738723376291e546fb9663f3bda6c0580ddd3ba9c4e11ff2ffb25fb25015b38d",
+  "merkleProof": [],
+  "depositCutoffBlockNumber": 10862718,
+  "depositCutoffBlockHash": "0x677820bb3b970caaff3bda5f45ae2846c244e28fde3a280d6ed2d85e019999b7"
+}

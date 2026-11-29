@@ -61,6 +61,7 @@ export interface CliArgs {
   broadcast: boolean;
   autoConfirm: boolean;
   skipDeposit: boolean;
+  v2: boolean;
   help: boolean;
 }
 
@@ -68,6 +69,7 @@ export interface WithdrawalWorkflowOptions {
   broadcast?: boolean;
   autoConfirm?: boolean;
   skipDeposit?: boolean;
+  useV2?: boolean;
   depositAmount?: bigint;
   withdrawalAmount?: bigint;
   provider?: ethers.Provider;
@@ -99,6 +101,7 @@ export function parseCliArgs(argv: string[] = process.argv.slice(2)): CliArgs {
     broadcast: false,
     autoConfirm: false,
     skipDeposit: false,
+    v2: false,
     help: false
   };
 
@@ -111,6 +114,8 @@ export function parseCliArgs(argv: string[] = process.argv.slice(2)): CliArgs {
       cliArgs.autoConfirm = true;
     } else if (arg === "--skip-deposit") {
       cliArgs.skipDeposit = true;
+    } else if (arg === "--v2") {
+      cliArgs.v2 = true;
     } else if (arg === "--help" || arg === "-h") {
       cliArgs.help = true;
     }
@@ -171,6 +176,25 @@ export async function promptUserConfirmation(question: string): Promise<boolean>
 /**
  * Executes the complete bidirectional withdrawal workflow programmatically.
  */
+function resolveWithdrawalSettlerAddress(options: WithdrawalWorkflowOptions): string {
+  if (options.settlerAddress) {
+    return ethers.getAddress(options.settlerAddress);
+  }
+  const envV2 = process.env.OREVEIL_SETTLER_V2_ADDRESS?.trim();
+  if (options.useV2) {
+    if (envV2 && ethers.isAddress(envV2)) {
+      return ethers.getAddress(envV2);
+    }
+    const v2Path = path.join(process.cwd(), "deployments", "diana-v2.json");
+    if (!fs.existsSync(v2Path)) {
+      throw new Error(`--v2 requested but ${v2Path} does not exist`);
+    }
+    const meta = JSON.parse(fs.readFileSync(v2Path, "utf8"));
+    return ethers.getAddress(meta.contractAddress);
+  }
+  return DEFAULT_SETTLER_ADDRESS;
+}
+
 export async function runLiveWithdrawalWorkflow(
   options: WithdrawalWorkflowOptions = {}
 ): Promise<WithdrawalWorkflowResult> {
@@ -178,7 +202,7 @@ export async function runLiveWithdrawalWorkflow(
   const autoConfirm = options.autoConfirm ?? false;
   const skipDeposit = options.skipDeposit ?? false;
   const silent = options.silent ?? false;
-  const settlerAddress = options.settlerAddress || DEFAULT_SETTLER_ADDRESS;
+  const settlerAddress = resolveWithdrawalSettlerAddress(options);
 
   const log = (msg: string) => {
     if (!silent) console.log(msg);
@@ -313,6 +337,7 @@ export async function runLiveWithdrawalWorkflow(
         newStateRoot: batch2Commitment.newStateRoot,
         withdrawalRoot: batch2Commitment.withdrawalRoot,
         dataHash: batch2Commitment.dataHash,
+        daPayload: batch2Commitment.daPayload,
         commitmentHash: batch2Commitment.commitmentHash,
         signature: batch2Commitment.signature,
         chainId: batch2Commitment.chainId
@@ -360,6 +385,25 @@ export async function runLiveWithdrawalWorkflow(
   let withdrawalSimulation: WithdrawalSimulationReport | undefined;
 
   if (isBroadcast) {
+    const settlerForWindow = OreVeilSettler__factory.connect(settlerAddress, provider);
+    try {
+      const challengeWindowSec = Number(await settlerForWindow.challengeWindow());
+      const batchTs = Number(await settlerForWindow.batchTimestamps(batch2Commitment.batchId));
+      if (challengeWindowSec > 0 && batchTs > 0) {
+        const unlockAt = batchTs + challengeWindowSec;
+        for (;;) {
+          const latestBlk = await provider.getBlock("latest");
+          const nowTs = latestBlk ? Number(latestBlk.timestamp) : Math.floor(Date.now() / 1000);
+          if (nowTs >= unlockAt) break;
+          const remaining = unlockAt - nowTs;
+          log(` [WAIT] Challenge window active (${remaining}s remaining until unlock at ${unlockAt})...`);
+          await new Promise((r) => setTimeout(r, Math.min(remaining * 1000, 15_000)));
+        }
+      }
+    } catch {
+      // Historical V1 contract without challengeWindow() getter
+    }
+
     log(" Dispatching executeWithdrawal transaction to Diana Testnet...");
     withdrawalResult = await executeWithdrawalOnChain(withdrawalParams, {
       provider,
@@ -375,7 +419,12 @@ export async function runLiveWithdrawalWorkflow(
     log(` [PASS] Explorer Link    : ${withdrawalResult.explorerUrl}\n`);
   } else {
     log(" Verifying Merkle inclusion proof mathematically...");
-    const tree = new WithdrawalTree(batch2Commitment.withdrawalEntries, DIANA_CHAIN_ID);
+    const tree = new WithdrawalTree(
+      batch2Commitment.withdrawalEntries,
+      DIANA_CHAIN_ID,
+      settlerAddress,
+      batch2Commitment.batchId
+    );
     const proofValid = tree.verifyProof(aliceLeaf, aliceProof);
     if (!proofValid) {
       throw new Error("Merkle proof verification failed locally");
@@ -490,7 +539,8 @@ async function main(): Promise<void> {
     const result = await runLiveWithdrawalWorkflow({
       broadcast: cliArgs.broadcast,
       autoConfirm: cliArgs.autoConfirm,
-      skipDeposit: cliArgs.skipDeposit
+      skipDeposit: cliArgs.skipDeposit,
+      useV2: cliArgs.v2
     });
 
     if (!result.success) {
