@@ -190,9 +190,12 @@ export function generateCbom(): CycloneDxCbom {
       }
     ],
     properties: [
-      { name: "oreveil:security-tier", value: "NIST Level 5 (Quantum-Safe)" },
-      { name: "oreveil:classical-shortcuts", value: "none" },
-      { name: "oreveil:settler-precompile", value: "0x0000000000000000000000000000000000000a01" }
+      { name: "oreveil:security-tier", value: "NIST Level 5 (Quantum-Safe Settlement & Confidentiality)" },
+      { name: "oreveil:batch-settlement-auth", value: "ML-DSA-87 (NIST FIPS 204 via 0x...0a01; zero classical batch anchoring)" },
+      { name: "oreveil:order-confidentiality", value: "ML-KEM-1024 (NIST FIPS 203) + AES-256-GCM" },
+      { name: "oreveil:trader-order-auth", value: "ML-DSA-44 (NIST FIPS 204, qledger-v1, 1312B pk / 2420B sig) & ML-DSA-87 supported; EIP-712 ECDSA backward-compatible default (blockable via requirePqOrderAuth=true)" },
+      { name: "oreveil:settler-precompile", value: "0x0000000000000000000000000000000000000a01" },
+      { name: "oreveil:pqc-status-precompile", value: "0x0000000000000000000000000000000000000a02" }
     ]
   };
 }
