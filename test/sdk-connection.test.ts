@@ -59,7 +59,7 @@ describe("Sub-Phase 0.2: Live SDK & RPC Connectivity Verification Suite", functi
   });
 
   describe("4. Local NIST FIPS 204 (ML-DSA-87) Cryptographic Pipeline", function () {
-    let keypair: { algorithmId: string; publicKey: Uint8Array; secretKey: Uint8Array };
+    let keypair: { algorithmId: number | string; publicKey: Uint8Array; secretKey: Uint8Array };
     const testMessage = Buffer.from("oreveil-subphase-0.2-signature-verification");
     let signature: Uint8Array;
 

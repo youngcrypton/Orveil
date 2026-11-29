@@ -1,5 +1,6 @@
 import { expect } from "chai";
 import { ethers } from "hardhat";
+import type { JsonRpcProvider } from "ethers";
 import * as fs from "fs";
 import * as path from "path";
 import { exec } from "child_process";
@@ -17,7 +18,7 @@ const execAsync = util.promisify(exec);
 describe("Sub-Phase 3.1 Sub-Layer 5.3: Automated End-to-End Integration Test Suite (Zero Mocks)", function () {
   this.timeout(120000); // 120s timeout for live end-to-end integration tests
 
-  let provider: ethers.JsonRpcProvider;
+  let provider: JsonRpcProvider;
   let onChainBatchIdBefore: bigint;
   let onChainStateRootBefore: string;
   let deployerBalanceBefore: bigint;

@@ -1,5 +1,6 @@
 import { expect } from "chai";
 import { ethers } from "hardhat";
+import type { JsonRpcProvider } from "ethers";
 import * as fs from "fs";
 import * as path from "path";
 import { exec } from "child_process";
@@ -13,6 +14,7 @@ import {
 import { DIANA_CHAIN_ID } from "../../scripts/lib/safetyGuards";
 import {
   computeWithdrawalLeaf,
+  computeLegacyWithdrawalLeafV1,
   WithdrawalTree
 } from "../../scripts/lib/withdrawalTreePipeline";
 
@@ -21,7 +23,7 @@ const execAsync = util.promisify(exec);
 describe("Sub-Phase 3.2 Layer 4: Unified Dual-Mode Egress CLI Runner & Automated Integration Suite (Zero Mocks)", function () {
   this.timeout(150000); // 150s for live Diana network operations
 
-  let provider: ethers.JsonRpcProvider;
+  let provider: JsonRpcProvider;
   let onChainBatchIdBefore: bigint;
   let onChainStateRootBefore: string;
   let contractBalanceBefore: bigint;
@@ -31,6 +33,12 @@ describe("Sub-Phase 3.2 Layer 4: Unified Dual-Mode Egress CLI Runner & Automated
   let dryRunExitCode: number = 0;
 
   before(async function () {
+    if (!process.env.DEPLOYER_PRIVATE_KEY) {
+      console.log("    [SKIPPED] LiveWithdrawalRun suite skipped: DEPLOYER_PRIVATE_KEY not set in environment.");
+      this.skip();
+      return;
+    }
+
     provider = new ethers.JsonRpcProvider(DEFAULT_DIANA_RPC, undefined, {
       staticNetwork: ethers.Network.from(DIANA_CHAIN_ID)
     });
@@ -147,7 +155,7 @@ describe("Sub-Phase 3.2 Layer 4: Unified Dual-Mode Egress CLI Runner & Automated
   // =========================================================================
   describe("Suite 4: Cryptographic Invariants & Replay Prevention Verification", function () {
     it("4.1: should verify domain-separated leaf hashing matches contract specification", function () {
-      const leaf = computeWithdrawalLeaf(
+      const leaf = computeLegacyWithdrawalLeafV1(
         DIANA_CHAIN_ID,
         0,
         DEFAULT_DEPLOYER_EVM,
@@ -171,7 +179,7 @@ describe("Sub-Phase 3.2 Layer 4: Unified Dual-Mode Egress CLI Runner & Automated
         amount: ethers.parseEther("1.0")
       };
 
-      const tree = new WithdrawalTree([entry], DIANA_CHAIN_ID);
+      const tree = new WithdrawalTree([entry], DIANA_CHAIN_ID, DEFAULT_SETTLER_ADDRESS, 2);
       const leaf = tree.getEntriesWithProofs()[0].leafHash || "";
       const proof = tree.getProof(0);
       const root = tree.getRoot();
@@ -181,7 +189,7 @@ describe("Sub-Phase 3.2 Layer 4: Unified Dual-Mode Egress CLI Runner & Automated
 
     it("4.3: should verify replay prevention defense mapping on Layer 1", async function () {
       const settler = OreVeilSettler__factory.connect(DEFAULT_SETTLER_ADDRESS, provider);
-      const executedLeaf = computeWithdrawalLeaf(
+      const executedLeaf = computeLegacyWithdrawalLeafV1(
         DIANA_CHAIN_ID,
         0,
         DEFAULT_DEPLOYER_EVM,
@@ -194,7 +202,7 @@ describe("Sub-Phase 3.2 Layer 4: Unified Dual-Mode Egress CLI Runner & Automated
       expect(executed).to.be.true;
 
       // Verifies an unexecuted leaf remains strictly false
-      const unexecutedLeaf = computeWithdrawalLeaf(
+      const unexecutedLeaf = computeLegacyWithdrawalLeafV1(
         DIANA_CHAIN_ID,
         999,
         DEFAULT_DEPLOYER_EVM,
