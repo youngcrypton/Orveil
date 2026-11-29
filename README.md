@@ -3,7 +3,7 @@
 > **Post-Quantum Frequent Batch Auction (FBA) Rollup on QoreChain**
 
 [![Diana Testnet](https://img.shields.io/badge/Network-QoreChain%20Diana%20Testnet%20(9800)-00ff88?style=for-the-badge&logo=blockchain&logoColor=white)](https://explore.qore.network)
-[![Tests Passing](https://img.shields.io/badge/Verified%20Suites-478%20Passing%20(25%20Suites)-brightgreen?style=for-the-badge)](https://github.com/youngcrypton/Orveil)
+[![Tests Passing](https://img.shields.io/badge/npm%20test-432%20Passing%20(23%20Suites)-brightgreen?style=for-the-badge)](https://github.com/youngcrypton/Orveil)
 [![NIST FIPS 204](https://img.shields.io/badge/Signatures-NIST%20FIPS%20204%20(ML--DSA--87)-blue?style=for-the-badge)](https://csrc.nist.gov/pubs/fips/204/final)
 [![NIST FIPS 203](https://img.shields.io/badge/Encryption-NIST%20FIPS%20203%20(ML--KEM--1024)-purple?style=for-the-badge)](https://csrc.nist.gov/pubs/fips/203/final)
 [![MCP Integrated](https://img.shields.io/badge/AI--Native-Model%20Context%20Protocol%20(MCP)-orange?style=for-the-badge)](mcp/oreveil-server.ts)
@@ -93,59 +93,61 @@ To ensure transparent compliance with hackathon verification standards, OreVeil 
 | **Tier 1: Local Unit Tests** | Validates EVM error branches, invalid calldata sizes, and ABI encoding logic without incurring testnet gas. | Local Hardhat EVM (chainId: 31337) | Injects local bytecode override at `0x...0a01` solely to simulate negative revert paths (e.g., when precompile returns `false`). |
 | **Tier 2: Live Testnet Integration** | Proves 100% real-world compatibility against live QoreChain infrastructure and real precompiles. | QoreChain Diana Testnet (chainId: 9800) | **100% Zero Mocks**. Real RPC queries, authentic `@qorechain/qoresign` keys, live precompile `0x...0a01` staticcalls. |
 
-### Test Pass Status (2026-11-28 Verified Baseline)
-- **25 Active Suites Verified:** **478 passing, 0 failing** (`npx hardhat compile` = 0, `npx tsc --noEmit` = 0).
-- **Live Read-Only Verifier:** `npx ts-node scripts/verify-settler-v2.ts` -> **9/9 [PASSED]** on `0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0`.
-- **Live V2 Dry-Runs (Zero Gas):** `npx ts-node scripts/live-demo-run.ts --v2 --dry-run` and `--v2 --mldsa-orders --dry-run` both pass `0x...0a01` `staticCall` rehearsal.
-- *(Legacy V1-only CLI dry-run tests `LiveDemoRun.test.ts` and `LiveWithdrawalRun.test.ts` target archived pre-Stage 4 V1 bytecode `0xc6dCB...` and are excluded from the active V2 regression run.)*
+### Test Pass Status (2026-11-29 Verified Fresh-Clone Baseline)
+- **Default `npm test` (23 Fresh-Clone V2 Suites, Zero Private Keys):** **432 passing, 0 pending, 0 failing** (`npm run build` = `0`).
+- **Live Read-Only Verifier (`npm run verify:v2`):** **9/9 [PASSED]** on `0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0` (zero private keys required).
+- **Portable Settlement Receipt Verifier:** `npm run verify:receipt:offline` (**4/4 [PASS]**) and `npm run verify:receipt` (**9/9 [PASS]** against live Diana).
+- *(Operator-local-key suites `PreflightCheck.test.ts` & `WithdrawalTreePipeline.test.ts` are isolated under `npm run test:operator`; legacy V1 CLI dry-run suites `LiveDemoRun.test.ts` & `LiveWithdrawalRun.test.ts` remain under `npm run test:live`.)*
 
 ---
 
 ## 60-Second Juror Quickstart
+
+> **Prerequisites:** **Node.js `>= 22.5.0`** (required for built-in `node:sqlite` used by the Watchtower and custody store; verified on `v24.19.0`) and `npm`. **No `.env` file or private keys are required** for any verification or test command below.
 
 ### 1. Clone, Install & Build
 ```bash
 git clone https://github.com/youngcrypton/Orveil.git
 cd Orveil
 npm install
-npx hardhat compile && npx tsc --noEmit
+npm run build
 ```
 
-### 2. Verify Live Diana V2 Deployment (Read-Only, Zero Gas)
+### 2. Verify Live Diana V2 Deployment (Read-Only, Zero Gas, Zero Private Keys)
 ```bash
-npx ts-node scripts/verify-settler-v2.ts
+npm run verify:v2
 ```
+*Verifies live Diana chain ID (`9800`), deployed V2 bytecode parity, owner/vault/timing lock (`600s` / `3600s`), `10.0 QOR` bond, live `0x...0a02` ML-DSA-87 key parity, and live Cosmos ML-KEM-1024 registry hash (`9/9 [PASSED]`).*
 
-### 3. Run Local V2 End-to-End Acceptance & Hardening Suites
+### 3. Verify Portable Settlement Receipt (Offline & Against Live Diana)
 ```bash
-npm run test:acceptance
-npx hardhat test test/integration/V2EndToEnd.test.ts test/unit/WatchtowerHardening.test.ts test/unit/WatchtowerAutoChallenge.test.ts test/unit/SafetyGuards.test.ts test/unit/CbomAudit.test.ts test/unit/McpServer.test.ts
+npm run verify:receipt:offline
+npm run verify:receipt
 ```
+*Independently verifies live Diana V2 Batch `#1` ([`deployments/receipt-v2-batch1.json`](deployments/receipt-v2-batch1.json)): canonical `143`B V2 DA hash, `4,627`B NIST FIPS 204 ML-DSA-87 signature, 7-field Merkle withdrawal proof, and live L1 storage parity (`4/4` offline, `9/9` on-chain).*
 
-### 4. Pin CometBFT Checkpoint & Run Watchtower Single-Pass Audit (Read-Only)
+### 4. Run Full Active V2 Test Suite (23 Suites, 432 Passing, Zero Private Keys)
 ```bash
-npx ts-node --files scripts/pin-comet-checkpoint.ts
-npx ts-node --files watchtower/watcher.ts --once
+npm test
 ```
 
-### 5. Cross-Verify Using QoreX 1.2.5 Developer Mode (Zero Code)
+### 5. Run Independent Watchtower Single-Pass Audit (Read-Only)
+```bash
+npm run watchtower:once
+```
+*(Optional: refresh the pinned Diana CometBFT validator checkpoint first via `npx ts-node --files scripts/pin-comet-checkpoint.ts`.)*
+
+### 6. Cross-Verify Using QoreX 1.2.5 Developer Mode (Zero Code)
 Enable **Developer Mode** in QoreX (Settings on mobile, or click the version number 7 times in the extension):
 - **PQC Inspector:** Inspect `0x7DE7d6CC73002f44A76334392555C9A4dDc0B561` (`qor10hnadnrnqqh5ffmrxsuj24wf5nwupdtp0zw8kt`) to verify on-chain ML-DSA-87 registration (`2,592`B, Proof-of-Possession active).
 - **EVM Window Inspector:** Verify that OreVeil's window uses `nativeOnly: false` scoped strictly to `0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0` (never QoreX's default QOR-only window).
 - **Transaction / Hybrid Inspector:** Inspect Batch `#1` (`0x5b691f9e...`) and Withdrawal (`0x142b21df...`) on Diana (`chainId: 9800`).
 - **Simulation Workbench:** Dry-run EVM calls against `0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0` without signing or broadcasting.
 
-### 6. Verify Portable Settlement Receipt (Offline & Against Live Diana)
-```bash
-# Independently verify live Diana V2 Batch #1 receipt (offline ML-DSA-87 pqVerify + live L1 root cross-check)
-npx ts-node scripts/verify-settlement-receipt.ts deployments/receipt-v2-batch1.json
-npx ts-node scripts/verify-settlement-receipt.ts deployments/receipt-v2-batch1.json --offline
-```
-
 ### 7. Verify Cryptographic Bill of Materials (CBOM) & MCP Server
 ```bash
 npm run audit:cbom
-npm run mcp:server
+npm run mcp:server   # Starts JSON-RPC MCP server on stdio (Ctrl+C to exit)
 ```
 
 ---
@@ -159,7 +161,6 @@ oreveil/
 ├── EVIDENCE.md                   # Verifiable Diana Testnet V2 & archived V1 receipts and proofs
 ├── THREAT_MODEL.md               # Formal post-quantum threat model & cryptographic boundaries
 ├── AI_USAGE.md                   # AI-native engineering architecture & human ownership statement
-├── DESIGN.md                     # Visual identity & design system specification
 ├── cbom.json                     # Certified CycloneDX 1.6 Cryptographic Bill of Materials
 ├── package.json                  # Dependencies, scripts, and official @qorechain SDK bindings
 ├── hardhat.config.ts             # Solidity 0.8.24 config with viaIR optimizer enabled
@@ -222,7 +223,7 @@ oreveil/
     │   ├── LocalAcceptance.test.ts # Comprehensive Stages 2–8 local acceptance suite
     │   ├── LiveDemoRun.test.ts   # Legacy V1 CLI dry-run integration test
     │   └── LiveWithdrawalRun.test.ts # Legacy V1 withdrawal CLI dry-run integration test
-    └── unit/                     # 31 modular unit test suites (25 active V2 suites, 478 passing checks)
+    └── unit/                     # 31 modular unit test suites (23 fresh-clone V2 suites in npm test: 432 passing)
 ```
 
 ---

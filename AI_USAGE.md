@@ -27,7 +27,7 @@ The human developers established:
 
 ## 2. The Operational Guardrail Protocol (`GEMINI.md`)
 
-To prevent the common failure modes of AI-assisted engineering (e.g., hallucinated endpoints, mock shims, incomplete stubs), the human architects authored and enforced a comprehensive operational constitution: [`GEMINI.md`](GEMINI.md).
+To prevent the common failure modes of AI-assisted engineering (e.g., hallucinated endpoints, unverified precompile stubs, or fabricated test claims), the human architects authored and enforced an internal engineering specification (`GEMINI.md`, kept out of the public repository alongside internal tracking notes):
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -35,11 +35,11 @@ To prevent the common failure modes of AI-assisted engineering (e.g., hallucinat
 │                                                                             │
 │  HUMAN ARCHITECTS (Young Crypton & Damian)                                  │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
-│  │ • Define Invariants (NIST FIPS 204/203, FBA, Merkle Proofs)           │ │
-│  │ • Enforce Operational Rules (Zero Mocks, Human Signing Gates)          │ │
+│  │ • Define Invariants (NIST FIPS 204/203, FBA, 7-Field Merkle Proofs)   │ │
+│  │ • Enforce Operational Rules (Dual-Tier Testing, Human Signing Gates)  │ │
 │  │ • Authorize Testnet Broadcasts & Review Git Commits                    │ │
 │  └───────────────────────────────────┬────────────────────────────────────┘ │
-│                                      │ Task Prompts (@pa-task-prompt)       │
+│                                      │ Explicit Stage Specifications        │
 │                                      ▼                                      │
 │  AI AGENTIC WORKFLOW (Antigravity & Gemini)                                 │
 │  ┌────────────────────────────────────────────────────────────────────────┐ │
@@ -131,7 +131,7 @@ The effectiveness of this human-directed AI methodology is evidenced by concrete
 
 | Engineering Dimension | Metric / Evidence | Verification Standard |
 | :--- | :---: | :--- |
-| **Active V2 Automated Tests** | **478 / 478 Passing** (0 Failures) | 25 active V2 Mocha/Chai suites (`npx tsc --noEmit` = 0) |
+| **Fresh-Clone V2 Tests (`npm test`)** | **432 / 432 Passing** (0 Pending, 0 Failures) | 23 fresh-clone V2 Mocha/Chai suites (`npm run build` = 0, zero keys) |
 | **Testing Architecture** | **Dual-Tier (Hardhat + Live Diana)** | Real PQC libs everywhere; zero mocks on live Diana (`chainId: 9800`) |
 | **Cryptographic Standards** | NIST FIPS 204 (ML-DSA-87/44) & FIPS 203 (ML-KEM-1024) | Verified via live Diana precompiles `0x...0a01` & `0x...0a02` |
 | **Live Diana V2 Proofs** | **8 Mined V2 Txs + Watchtower Audit** | `0x20451C81...` (`#10845301` ➔ `#10863245`), `9/9` verifier & receipt checks |
@@ -183,19 +183,19 @@ The development of OreVeil demonstrates how human domain expertise in post-quant
 ### How Jurors Can Verify This Work
 Hackathon jurors can independently verify the entire AI-native build using standard repository commands:
 
-1. **Verify Live Diana V2 Deployment & Portable Settlement Receipt (Zero Gas)**:
+1. **Verify Live Diana V2 Deployment & Portable Settlement Receipt (Zero Gas, Zero Keys)**:
    ```bash
-   npx ts-node scripts/verify-settler-v2.ts
-   npx ts-node scripts/verify-settlement-receipt.ts deployments/receipt-v2-batch1.json
-   npx ts-node scripts/verify-settlement-receipt.ts deployments/receipt-v2-batch1.json --offline
+   npm run verify:v2
+   npm run verify:receipt
+   npm run verify:receipt:offline
    ```
-2. **Run Local V2 Acceptance & Hardening Suites (`478` Passing Across 25 Active Suites)**:
+2. **Run Full Fresh-Clone V2 Test Suite (`432` Passing, `0` Pending, Zero Private Keys)**:
    ```bash
-   npm run test:acceptance
+   npm test
    ```
 3. **Inspect Independent Watchtower Single-Pass Replay**:
    ```bash
-   npx ts-node --files watchtower/watcher.ts --once
+   npm run watchtower:once
    ```
 4. **Inspect the Model Context Protocol (MCP) Server & CycloneDX 1.6 CBOM**:
    ```bash
