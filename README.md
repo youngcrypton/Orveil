@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="assets/brand/oreveil-banner.jpg" alt="OreVeil — Private Auctions. Verified Settlement." width="760" />
+<img src="assets/brand/oreveil-logo-only.jpg" alt="OreVeil Logo" width="160" />
 
-### Post-Quantum Frequent Batch Auction (FBA) Rollup on QoreChain Diana Testnet
+# OreVeil
+
+**Post-Quantum Frequent Batch Auction (FBA) Rollup on QoreChain Diana Testnet**
 
 [![Built on QoreChain](https://build.qorechain.io/badge/oreveil.svg)](https://build.qorechain.io/p/oreveil)
 [![Diana Testnet](https://img.shields.io/badge/Diana%20Testnet-Chain%20ID%209800-059669?style=flat)](https://explore.qore.network/address/0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0)
@@ -161,7 +163,7 @@ In **QoreX 1.2.5 Developer Mode** (Settings on mobile, or 7-tap version in exten
 
 ```
 oreveil/
-├── assets/brand/oreveil-banner.jpg   # Official OreVeil brand lockup banner
+├── assets/brand/oreveil-logo-only.jpg # Official OreVeil emblem logo
 ├── .env.example                      # Environment template targeting active V2 (0x20451C81...)
 ├── README.md                         # Protocol documentation & verification hub
 ├── EVIDENCE.md                       # Live Diana V2 receipts, gas benchmarks & V1 appendix

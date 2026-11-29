@@ -37,10 +37,10 @@ deployments/*.db-wal
 backups/
 *.patch
 
-# Local personal assets (keep only README hero banner tracked)
+# Local personal assets (keep only README OreVeil logo tracked)
 assets/*
 !assets/brand/
 assets/brand/*
-!assets/brand/oreveil-banner.jpg
+!assets/brand/oreveil-logo-only.jpg
 profile-assets/
 config.bat
