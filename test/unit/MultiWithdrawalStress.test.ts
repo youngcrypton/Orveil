@@ -14,16 +14,17 @@ import {
 } from "../../scripts/lib/dryRunSimulation";
 import { DIANA_CHAIN_ID, DIANA_MIN_GAS_FLOOR_WEI } from "../../scripts/lib/safetyGuards";
 import { formatDianaExplorerLink } from "../../scripts/lib/liveBroadcast";
+import { computeLegacyWithdrawalLeafV1 } from "../../scripts/lib/withdrawalTreePipeline";
 
-describe("Sub-Phase 5.4: Multi-Leaf Merkle Withdrawal Egress & Attack Gauntlet (Zero Mocks)", () => {
+describe("Sub-Phase 5.4: Multi-Leaf Merkle Withdrawal Egress & Attack Gauntlet (Zero Mocks - Historical V1 Artifact)", () => {
   let provider: ethers.JsonRpcProvider;
 
   before(function () {
     provider = new ethers.JsonRpcProvider(DEFAULT_DIANA_RPC);
   });
 
-  describe("Dimension 1: Multi-Leaf Withdrawal Artifact Parsing", () => {
-    it("should load Leaf #0 from deployments/batch-3-withdrawals.json with exact parameters", () => {
+  describe("Dimension 1: Historical V1 Multi-Leaf Withdrawal Artifact Parsing", () => {
+    it("should load Leaf #0 from historical V1 deployments/batch-3-withdrawals.json and match V1 leaf formula", () => {
       const entry = loadBatch3WithdrawalEntry(0);
 
       expect(entry.withdrawalIndex).to.equal(0);
@@ -32,6 +33,15 @@ describe("Sub-Phase 5.4: Multi-Leaf Merkle Withdrawal Egress & Attack Gauntlet (
       expect(entry.amount).to.equal(ethers.parseEther("10.0"));
       expect(entry.proof.length).to.equal(4);
       expect(entry.leafHash).to.not.equal(ethers.ZeroHash);
+
+      const expectedV1Leaf = computeLegacyWithdrawalLeafV1(
+        DIANA_CHAIN_ID,
+        entry.withdrawalIndex,
+        entry.recipient,
+        entry.asset,
+        entry.amount
+      );
+      expect(entry.leafHash).to.equal(expectedV1Leaf);
     });
   });
 

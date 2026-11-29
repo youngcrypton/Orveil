@@ -72,6 +72,11 @@ describe("Sub-Phase 4.0 Milestone A: Native AMM Pool Swap & Badge Verification (
 
   describe("Dimension 4: Diagnostic Pre-Flight Dry-Run Rehearsal", function () {
     it("D4-1: should execute dry-run simulation cleanly without on-chain state mutation", async function () {
+      if (!process.env.DEPLOYER_PRIVATE_KEY) {
+        console.log("    [SKIPPED] AmmSwapBadge test skipped: DEPLOYER_PRIVATE_KEY not set in environment.");
+        this.skip();
+        return;
+      }
       const result = await executeAmmSwap({ dryRun: true });
 
       expect(result.success).to.be.true;

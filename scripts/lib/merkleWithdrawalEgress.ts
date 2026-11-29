@@ -5,7 +5,9 @@ import * as dotenv from "dotenv";
 import {
   DIANA_CHAIN_ID,
   DIANA_MIN_GAS_FLOOR_WEI,
-  estimateCompliantGasPrice
+  estimateCompliantGasPrice,
+  queryEvmWindowStatus,
+  assertScopedEvmWindow
 } from "./safetyGuards";
 import {
   DEFAULT_DIANA_RPC,
@@ -41,6 +43,8 @@ export interface WithdrawalOptions {
   confirmations?: number;
   customGasLimit?: bigint;
   customGasFloorWei?: bigint;
+  skipEvmWindowCheck?: boolean;
+  restUrl?: string;
 }
 
 export interface WithdrawalSimulationReport {
@@ -160,6 +164,15 @@ export async function simulateWithdrawal(
     });
 
   const settlerAddress = options?.settlerAddress || DEFAULT_SETTLER_ADDRESS;
+  if (!ethers.isAddress(settlerAddress) || ethers.getAddress(settlerAddress) === ethers.ZeroAddress) {
+    throw new Error(`simulateWithdrawal: invalid or zero settlerAddress "${settlerAddress}"`);
+  }
+  const network = await provider.getNetwork();
+  if (Number(network.chainId) !== DIANA_CHAIN_ID) {
+    throw new Error(
+      `simulateWithdrawal: network chainId mismatch. Expected ${DIANA_CHAIN_ID}, connected provider reports ${network.chainId}`
+    );
+  }
   const settler = OreVeilSettler__factory.connect(settlerAddress, provider);
 
   const normalizedAsset =
@@ -170,6 +183,8 @@ export async function simulateWithdrawal(
 
   const leafHash = computeWithdrawalLeaf(
     DIANA_CHAIN_ID,
+    settlerAddress,
+    params.batchId,
     params.withdrawalIndex,
     normalizedRecipient,
     normalizedAsset,
@@ -272,7 +287,29 @@ export async function executeWithdrawalOnChain(
     });
 
   const settlerAddress = options?.settlerAddress || DEFAULT_SETTLER_ADDRESS;
+  if (!ethers.isAddress(settlerAddress) || ethers.getAddress(settlerAddress) === ethers.ZeroAddress) {
+    throw new Error(`executeWithdrawalOnChain: invalid or zero settlerAddress "${settlerAddress}"`);
+  }
+  const network = await provider.getNetwork();
+  if (Number(network.chainId) !== DIANA_CHAIN_ID) {
+    throw new Error(
+      `executeWithdrawalOnChain: network chainId mismatch. Expected ${DIANA_CHAIN_ID}, connected provider reports ${network.chainId}`
+    );
+  }
   const signer = options?.signer || resolveDeployerSigner(provider, options);
+  const caller = await signer.getAddress();
+
+  if (
+    !options?.skipEvmWindowCheck &&
+    settlerAddress.toLowerCase() !== DEFAULT_SETTLER_ADDRESS.toLowerCase()
+  ) {
+    const { evmToQor } = await import("@qorechain/sdk");
+    const windowReport = await queryEvmWindowStatus({
+      restUrl: options?.restUrl,
+      address: evmToQor(caller)
+    });
+    assertScopedEvmWindow(windowReport, settlerAddress, 1n);
+  }
 
   const normalizedAsset =
     !params.asset || params.asset === ethers.ZeroAddress || params.asset === ""
@@ -282,6 +319,8 @@ export async function executeWithdrawalOnChain(
 
   const leafHash = computeWithdrawalLeaf(
     DIANA_CHAIN_ID,
+    settlerAddress,
+    params.batchId,
     params.withdrawalIndex,
     normalizedRecipient,
     normalizedAsset,

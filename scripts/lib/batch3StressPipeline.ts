@@ -29,6 +29,12 @@ import {
 } from "../../sequencer/batchSequencer";
 import { OreVeilSettler__factory } from "../../typechain-types/factories/contracts/OreVeilSettler__factory";
 import {
+  encodeBatchDA,
+  computeCanonicalDataHash,
+  CANONICAL_DA_VERSION,
+  CanonicalBatchDAPayload
+} from "../../sequencer/batchEncoding";
+import {
   broadcastBatchSettlement,
   BroadcastOptions,
   BroadcastResult
@@ -86,11 +92,11 @@ export function generate16WithdrawalEntries(): WithdrawalEntry[] {
       i === 0
         ? DEFAULT_DEPLOYER_EVM
         : ethers.getAddress(
-            "0x" +
-              (0x1000 + i)
-                .toString(16)
-                .padStart(40, "0")
-          );
+          "0x" +
+          (0x1000 + i)
+            .toString(16)
+            .padStart(40, "0")
+        );
 
     entries.push({
       withdrawalIndex: i,
@@ -119,6 +125,12 @@ export async function prepareBatch3Payload(options?: {
     });
 
   const settlerAddress = options?.settlerAddress || DEFAULT_SETTLER_ADDRESS;
+  const network = await provider.getNetwork();
+  if (Number(network.chainId) !== DIANA_CHAIN_ID) {
+    throw new Error(
+      `prepareBatch3Payload: network chainId mismatch. Expected ${DIANA_CHAIN_ID}, connected provider reports ${network.chainId}`
+    );
+  }
   const settler = OreVeilSettler__factory.connect(settlerAddress, provider);
 
   // 1. Read live on-chain state
@@ -135,7 +147,7 @@ export async function prepareBatch3Payload(options?: {
       : generate16WithdrawalEntries();
 
   // 3. Build Merkle Withdrawal Tree (16 leaves)
-  const tree = new WithdrawalTree(withdrawals, DIANA_CHAIN_ID);
+  const tree = new WithdrawalTree(withdrawals, DIANA_CHAIN_ID, settlerAddress, targetBatchId);
   const withdrawalRoot = tree.getRoot();
 
   // 4. Compute state transition (Batch #3 state root)
@@ -146,21 +158,27 @@ export async function prepareBatch3Payload(options?: {
     )
   );
 
-  // 5. Compute DA hash for Batch #3
-  const dataHash = ethers.keccak256(
-    ethers.toUtf8Bytes(
-      JSON.stringify({
-        batchId: targetBatchId,
-        withdrawalsCount: withdrawals.length,
-        withdrawalRoot,
-        totalQor: "120.0"
-      })
-    )
-  );
+  // 5. Compute DA payload and hash for Batch #3
+  const daPayloadData: CanonicalBatchDAPayload = {
+    version: CANONICAL_DA_VERSION,
+    batchId: targetBatchId,
+    epochId: targetBatchId,
+    markets: [],
+    withdrawals: withdrawals.map((w) => ({
+      index: w.withdrawalIndex,
+      recipient: w.recipient,
+      asset: w.asset,
+      amount: w.amount
+    }))
+  };
+  const daPayloadBytes = encodeBatchDA(daPayloadData);
+  const daPayload = ethers.hexlify(daPayloadBytes);
+  const dataHash = computeCanonicalDataHash(daPayloadBytes);
 
   // 6. Compute commitment hash
   const commitmentHash = BatchSequencer.computeCommitmentHash(
     DIANA_CHAIN_ID,
+    settlerAddress,
     targetBatchId,
     prevStateRoot,
     newStateRoot,
@@ -185,6 +203,8 @@ export async function prepareBatch3Payload(options?: {
     newStateRoot,
     withdrawalRoot,
     dataHash,
+    daPayload,
+    settlerAddress,
     commitmentHash,
     signature,
     chainId: DIANA_CHAIN_ID,
@@ -221,7 +241,7 @@ export async function simulateBatch3Settlement(
       commitment.prevStateRoot,
       commitment.newStateRoot,
       commitment.withdrawalRoot,
-      commitment.dataHash,
+      commitment.daPayload!,
       commitment.signature,
       { from: DEFAULT_DEPLOYER_EVM }
     );
@@ -234,7 +254,7 @@ export async function simulateBatch3Settlement(
         commitment.prevStateRoot,
         commitment.newStateRoot,
         commitment.withdrawalRoot,
-        commitment.dataHash,
+        commitment.daPayload!,
         commitment.signature,
         { from: DEFAULT_DEPLOYER_EVM }
       );
@@ -279,10 +299,13 @@ export async function simulateBatch3Settlement(
 }
 
 /**
- * Persists the 16 withdrawal entries, proofs, and active root to deployments/batch-3-withdrawals.json.
+ * Persists the 16 withdrawal entries, proofs, and active root to disk.
  */
-export function saveBatch3Withdrawals(commitment: Batch3Commitment): string {
-  const filePath = path.join(process.cwd(), "deployments", "batch-3-withdrawals.json");
+export function saveBatch3Withdrawals(
+  commitment: Batch3Commitment,
+  outputPath?: string
+): string {
+  const filePath = outputPath || path.join(process.cwd(), "deployments", "batch-3-withdrawals.json");
   const payload = {
     batchId: commitment.batchId,
     timestamp: new Date().toISOString(),

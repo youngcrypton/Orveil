@@ -18,6 +18,10 @@ import {
 } from "./safetyGuards";
 import { OreVeilSettler } from "../../typechain-types/contracts/OreVeilSettler";
 import { OreVeilSettler__factory } from "../../typechain-types/factories/contracts/OreVeilSettler__factory";
+import {
+  encodeBatchDA,
+  createCanonicalEmptyBatchPayload
+} from "../../sequencer/batchEncoding";
 
 export { DEFAULT_DIANA_RPC, DEFAULT_DEPLOYER_EVM };
 export const DEFAULT_SETTLER_ADDRESS = "0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44";
@@ -167,20 +171,46 @@ export async function simulateBatchSettlement(
   let revertReason: string | undefined;
   let simulatedGasUnits = 0n;
 
+  const daPayload = (payload as any).daPayload ??
+    ethers.hexlify(encodeBatchDA(createCanonicalEmptyBatchPayload(payload.batchId, 0n)));
+
   try {
     await settler.settleBatch.staticCall(
       BigInt(payload.batchId),
       payload.prevStateRoot,
       payload.newStateRoot,
       payload.withdrawalRoot,
-      payload.dataHash,
+      daPayload,
       payload.signature,
       { from: callerAddress }
     );
     success = true;
   } catch (err: any) {
-    success = false;
-    revertReason = parseContractRevert(err, settler.interface);
+    // If the contract on remote Diana is running pre-Stage 4 bytecode without the daPayload parameter
+    if (err?.message?.includes("missing revert data") || err?.code === "BAD_DATA") {
+      try {
+        const legacyIface = new ethers.Interface([
+          "function settleBatch(uint256 batchId, bytes32 prevStateRoot, bytes32 newStateRoot, bytes32 withdrawalRoot, bytes32 dataHash, bytes signature)"
+        ]);
+        const legacyContract = new ethers.Contract(settlerAddress, legacyIface, provider);
+        await legacyContract.settleBatch.staticCall(
+          BigInt(payload.batchId),
+          payload.prevStateRoot,
+          payload.newStateRoot,
+          payload.withdrawalRoot,
+          payload.dataHash,
+          payload.signature,
+          { from: callerAddress }
+        );
+        success = true;
+      } catch (legacyErr: any) {
+        success = false;
+        revertReason = parseContractRevert(legacyErr, settler.interface);
+      }
+    } else {
+      success = false;
+      revertReason = parseContractRevert(err, settler.interface);
+    }
   }
 
   // 6. If staticcall succeeded, perform live gas estimation
@@ -191,12 +221,28 @@ export async function simulateBatchSettlement(
         payload.prevStateRoot,
         payload.newStateRoot,
         payload.withdrawalRoot,
-        payload.dataHash,
+        daPayload,
         payload.signature,
         { from: callerAddress }
       );
     } catch {
-      simulatedGasUnits = DEFAULT_FALLBACK_GAS_LIMIT;
+      try {
+        const legacyIface = new ethers.Interface([
+          "function settleBatch(uint256 batchId, bytes32 prevStateRoot, bytes32 newStateRoot, bytes32 withdrawalRoot, bytes32 dataHash, bytes signature)"
+        ]);
+        const legacyContract = new ethers.Contract(settlerAddress, legacyIface, provider);
+        simulatedGasUnits = await legacyContract.settleBatch.estimateGas(
+          BigInt(payload.batchId),
+          payload.prevStateRoot,
+          payload.newStateRoot,
+          payload.withdrawalRoot,
+          payload.dataHash,
+          payload.signature,
+          { from: callerAddress }
+        );
+      } catch {
+        simulatedGasUnits = DEFAULT_FALLBACK_GAS_LIMIT;
+      }
     }
   }
 

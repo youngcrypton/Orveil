@@ -4,7 +4,9 @@ import {
   DIANA_CHAIN_ID,
   DIANA_MIN_GAS_FLOOR_WEI,
   DEFAULT_HEADROOM_PERCENT,
-  estimateCompliantGasPrice
+  estimateCompliantGasPrice,
+  queryEvmWindowStatus,
+  assertScopedEvmWindow
 } from "./safetyGuards";
 import {
   DEFAULT_DIANA_RPC,
@@ -28,6 +30,8 @@ export interface DepositOptions {
   confirmations?: number;
   customGasLimit?: bigint;
   customGasFloorWei?: bigint;
+  skipEvmWindowCheck?: boolean;
+  restUrl?: string;
 }
 
 export interface DepositSimulationReport {
@@ -220,6 +224,21 @@ export async function executeDeposit(
   const settlerAddress = options?.settlerAddress || DEFAULT_SETTLER_ADDRESS;
   const signer = options?.signer || resolveDeployerSigner(provider, options);
   const depositor = await signer.getAddress();
+
+  if (
+    !options?.skipEvmWindowCheck &&
+    settlerAddress.toLowerCase() !== DEFAULT_SETTLER_ADDRESS.toLowerCase()
+  ) {
+    const net = await provider.getNetwork();
+    if (Number(net.chainId) === DIANA_CHAIN_ID) {
+      const { evmToQor } = await import("@qorechain/sdk");
+      const windowReport = await queryEvmWindowStatus({
+        restUrl: options?.restUrl,
+        address: evmToQor(depositor)
+      });
+      assertScopedEvmWindow(windowReport, settlerAddress, 1n);
+    }
+  }
 
   const native = isNativeAsset(asset);
   const targetAsset = native ? ethers.ZeroAddress : asset;

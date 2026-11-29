@@ -19,9 +19,16 @@ import {
 } from "./dryRunSimulation";
 import {
   BatchSequencer,
-  SequencerKeypair
+  SequencerKeypair,
+  BatchCommitmentPayload
 } from "../../sequencer/batchSequencer";
 import { OreVeilSettler__factory } from "../../typechain-types/factories/contracts/OreVeilSettler__factory";
+import {
+  encodeBatchDA,
+  computeCanonicalDataHash,
+  CANONICAL_DA_VERSION,
+  CanonicalBatchDAPayload
+} from "../../sequencer/batchEncoding";
 
 dotenv.config();
 
@@ -40,15 +47,7 @@ export interface WithdrawalTreeResult {
   entries: WithdrawalEntry[];
 }
 
-export interface Batch2Commitment {
-  batchId: number;
-  prevStateRoot: string;
-  newStateRoot: string;
-  withdrawalRoot: string;
-  dataHash: string;
-  commitmentHash: string;
-  signature: string;
-  chainId: number;
+export interface Batch2Commitment extends BatchCommitmentPayload {
   withdrawalEntries: WithdrawalEntry[];
 }
 
@@ -67,11 +66,67 @@ export interface Batch2SimulationReport {
 }
 
 /**
- * Computes the domain-separated Merkle leaf for an on-chain withdrawal.
- * Strictly matches OreVeilSettler.sol line 206:
- * keccak256(abi.encodePacked(block.chainid, withdrawalIndex, recipient, asset, amount))
+ * Computes the domain-separated Merkle leaf for an on-chain withdrawal (Canonical V2).
+ * Strictly matches OreVeilSettler.sol LEAF_VERSION = 2:
+ * keccak256(abi.encode(block.chainid, address(this), batchId, withdrawalIndex, recipient, asset, amount))
  */
 export function computeWithdrawalLeaf(
+  chainId: number,
+  settlerAddress: string,
+  batchId: number | bigint,
+  withdrawalIndex: number,
+  recipient: string,
+  asset: string,
+  amount: bigint
+): string {
+  if (typeof chainId !== "number" || !Number.isInteger(chainId) || chainId <= 0) {
+    throw new Error(`computeWithdrawalLeaf: chainId must be a positive integer, got ${chainId}`);
+  }
+  if (!settlerAddress || typeof settlerAddress !== "string" || !ethers.isAddress(settlerAddress)) {
+    throw new Error(`computeWithdrawalLeaf: invalid or missing settlerAddress "${settlerAddress}"`);
+  }
+  const normSettler = ethers.getAddress(settlerAddress);
+  if (normSettler === ethers.ZeroAddress) {
+    throw new Error("computeWithdrawalLeaf: settlerAddress cannot be the zero address");
+  }
+  if (batchId === undefined || batchId === null) {
+    throw new Error("computeWithdrawalLeaf: batchId is required");
+  }
+  const batchIdBig = BigInt(batchId);
+  if (batchIdBig < 0n) {
+    throw new Error(`computeWithdrawalLeaf: batchId must be non-negative, got ${batchId}`);
+  }
+  if (typeof withdrawalIndex !== "number" || !Number.isInteger(withdrawalIndex) || withdrawalIndex < 0) {
+    throw new Error(`computeWithdrawalLeaf: withdrawalIndex must be a non-negative integer, got ${withdrawalIndex}`);
+  }
+
+  const normalizedAsset =
+    !asset || asset === ethers.ZeroAddress || asset === ""
+      ? ethers.ZeroAddress
+      : ethers.getAddress(asset);
+
+  const encoded = ethers.AbiCoder.defaultAbiCoder().encode(
+    ["uint256", "address", "uint256", "uint256", "address", "address", "uint256"],
+    [
+      BigInt(chainId),
+      normSettler,
+      batchIdBig,
+      BigInt(withdrawalIndex),
+      ethers.getAddress(recipient),
+      normalizedAsset,
+      amount
+    ]
+  );
+
+  return ethers.keccak256(encoded);
+}
+
+/**
+ * Historical V1 leaf hashing (legacy format).
+ * keccak256(abi.encodePacked(block.chainid, withdrawalIndex, recipient, asset, amount))
+ * Preserved strictly for verifying already-settled historical Diana batches (e.g. Batch #2).
+ */
+export function computeLegacyWithdrawalLeafV1(
   chainId: number,
   withdrawalIndex: number,
   recipient: string,
@@ -107,12 +162,35 @@ export function hashPair(a: string, b: string): string {
  */
 export class WithdrawalTree {
   public chainId: number;
+  public settlerAddress: string;
+  public batchId: number | bigint;
   public entries: WithdrawalEntry[];
   public leaves: string[];
   public layers: string[][];
 
-  constructor(entries: WithdrawalEntry[], chainId: number = DIANA_CHAIN_ID) {
+  constructor(
+    entries: WithdrawalEntry[],
+    chainId: number,
+    settlerAddress: string,
+    batchId: number | bigint
+  ) {
+    if (typeof chainId !== "number" || !Number.isInteger(chainId) || chainId <= 0) {
+      throw new Error(`WithdrawalTree: chainId must be a positive integer, got ${chainId}`);
+    }
+    if (!settlerAddress || typeof settlerAddress !== "string" || !ethers.isAddress(settlerAddress)) {
+      throw new Error(`WithdrawalTree: invalid or missing settlerAddress "${settlerAddress}"`);
+    }
+    const normSettler = ethers.getAddress(settlerAddress);
+    if (normSettler === ethers.ZeroAddress) {
+      throw new Error("WithdrawalTree: settlerAddress cannot be the zero address");
+    }
+    if (batchId === undefined || batchId === null || BigInt(batchId) < 0n) {
+      throw new Error(`WithdrawalTree: batchId must be a non-negative integer, got ${batchId}`);
+    }
+
     this.chainId = chainId;
+    this.settlerAddress = normSettler;
+    this.batchId = batchId;
     this.entries = entries.map((e) => ({ ...e }));
     this.leaves = [];
     this.layers = [];
@@ -131,6 +209,8 @@ export class WithdrawalTree {
     this.leaves = this.entries.map((entry) => {
       const leaf = computeWithdrawalLeaf(
         this.chainId,
+        this.settlerAddress,
+        this.batchId,
         entry.withdrawalIndex,
         entry.recipient,
         entry.asset,
@@ -185,13 +265,13 @@ export class WithdrawalTree {
     return proof;
   }
 
-  public verifyProof(leaf: string, proof: string[]): boolean {
-    const root = this.getRoot();
+  public verifyProof(leaf: string, proof: string[], root?: string): boolean {
+    const targetRoot = root ?? this.getRoot();
     let computed = leaf.startsWith("0x") ? leaf : `0x${leaf}`;
     for (const sibling of proof) {
       computed = hashPair(computed, sibling);
     }
-    return computed.toLowerCase() === root.toLowerCase();
+    return computed.toLowerCase() === targetRoot.toLowerCase();
   }
 
   public getEntriesWithProofs(): WithdrawalEntry[] {
@@ -202,8 +282,17 @@ export class WithdrawalTree {
 /**
  * Loads the authentic ML-DSA-87 sequencer keypair.
  */
-export function loadSequencerKeypair(): SequencerKeypair {
-  const keyPath = path.join(process.cwd(), "deployments", "sequencer-key.json");
+export function loadSequencerKeypair(explicitKeyPath?: string): SequencerKeypair {
+  const defaultPath =
+    fs.existsSync(path.join(process.cwd(), "deployments", "account-pqc-key.json"))
+      ? path.join(process.cwd(), "deployments", "account-pqc-key.json")
+      : undefined;
+  const keyPath = explicitKeyPath || process.env.OREVEIL_SEQUENCER_KEY_PATH?.trim() || defaultPath;
+  if (!keyPath) {
+    throw new Error(
+      "Missing V2 Sequencer ML-DSA-87 key: deployments/account-pqc-key.json not found and OREVEIL_SEQUENCER_KEY_PATH is not set. Historical deployments/sequencer-key.json belongs to V1 and will not be silently selected for V2."
+    );
+  }
   if (!fs.existsSync(keyPath)) {
     throw new Error(`Sequencer keyfile missing at ${keyPath}`);
   }
@@ -228,6 +317,8 @@ export async function prepareBatch2Payload(options?: {
   provider?: ethers.Provider;
   settlerAddress?: string;
   withdrawals?: WithdrawalEntry[];
+  feeVault?: string;
+  depositCutoff?: { blockNumber: number | bigint; blockHash: string };
   customSequencerKey?: SequencerKeypair;
 }): Promise<Batch2Commitment> {
   const provider =
@@ -237,6 +328,12 @@ export async function prepareBatch2Payload(options?: {
     });
 
   const settlerAddress = options?.settlerAddress || DEFAULT_SETTLER_ADDRESS;
+  const network = await provider.getNetwork();
+  if (Number(network.chainId) !== DIANA_CHAIN_ID) {
+    throw new Error(
+      `prepareBatch2Payload: network chainId mismatch. Expected ${DIANA_CHAIN_ID}, connected provider reports ${network.chainId}`
+    );
+  }
   const settler = OreVeilSettler__factory.connect(settlerAddress, provider);
 
   // 1. Read live on-chain state
@@ -261,7 +358,7 @@ export async function prepareBatch2Payload(options?: {
     : defaultWithdrawals;
 
   // 3. Build Merkle Withdrawal Tree
-  const tree = new WithdrawalTree(withdrawals, DIANA_CHAIN_ID);
+  const tree = new WithdrawalTree(withdrawals, DIANA_CHAIN_ID, settlerAddress, targetBatchId);
   const withdrawalRoot = tree.getRoot();
 
   // 4. Compute state transition (Batch #2 state root)
@@ -272,25 +369,66 @@ export async function prepareBatch2Payload(options?: {
     )
   );
 
-  // 5. Compute DA hash for Batch #2
-  const dataHash = ethers.keccak256(
-    ethers.toUtf8Bytes(
-      JSON.stringify({
-        batchId: targetBatchId,
-        withdrawalsCount: withdrawals.length,
-        withdrawalRoot
-      })
-    )
-  );
+  // 5. Resolve V2 feeVault and depositCutoff if targeting non-V1 contract, then compute DA payload and hash
+  const isHistoricalV1 =
+    settlerAddress.toLowerCase() === DEFAULT_SETTLER_ADDRESS.toLowerCase();
+  let resolvedFeeVault = options?.feeVault;
+  if (!resolvedFeeVault && !isHistoricalV1) {
+    try {
+      resolvedFeeVault = await settler.trustedFeeVault();
+    } catch {
+      resolvedFeeVault = undefined;
+    }
+  }
+
+  let resolvedCutoff = options?.depositCutoff;
+  if (!resolvedCutoff && !isHistoricalV1) {
+    try {
+      const latestBlkNum = await provider.getBlockNumber();
+      const latestBlk = await provider.getBlock(latestBlkNum);
+      if (latestBlk?.hash) {
+        resolvedCutoff = { blockNumber: latestBlkNum, blockHash: latestBlk.hash };
+      }
+    } catch {
+      resolvedCutoff = undefined;
+    }
+  }
+
+  const v2PostAccountCount = isHistoricalV1 ? 0 : 1;
+
+  const daPayloadData: CanonicalBatchDAPayload = {
+    version: CANONICAL_DA_VERSION,
+    batchId: targetBatchId,
+    epochId: targetBatchId,
+    feeVault: resolvedFeeVault,
+    depositCutoffBlockNumber: resolvedCutoff ? BigInt(resolvedCutoff.blockNumber) : undefined,
+    depositCutoffBlockHash: resolvedCutoff?.blockHash,
+    postAccountCount: v2PostAccountCount,
+    markets: [],
+    withdrawals: withdrawals.map((w) => ({
+      index: w.withdrawalIndex,
+      recipient: w.recipient,
+      asset: w.asset,
+      amount: w.amount
+    }))
+  };
+  const daPayloadBytes = encodeBatchDA(daPayloadData);
+  const daPayload = ethers.hexlify(daPayloadBytes);
+  const dataHash = computeCanonicalDataHash(daPayloadBytes);
 
   // 6. Compute commitment hash
   const commitmentHash = BatchSequencer.computeCommitmentHash(
     DIANA_CHAIN_ID,
+    settlerAddress,
     targetBatchId,
     prevStateRoot,
     newStateRoot,
     withdrawalRoot,
-    dataHash
+    dataHash,
+    resolvedFeeVault,
+    resolvedCutoff ? BigInt(resolvedCutoff.blockNumber) : undefined,
+    resolvedCutoff?.blockHash,
+    v2PostAccountCount
   );
 
   // 7. Sign commitment with NIST FIPS 204 (ML-DSA-87)
@@ -311,6 +449,8 @@ export async function prepareBatch2Payload(options?: {
     newStateRoot,
     withdrawalRoot,
     dataHash,
+    daPayload,
+    settlerAddress,
     commitmentHash,
     signature,
     chainId: DIANA_CHAIN_ID,
@@ -345,7 +485,7 @@ export async function simulateBatch2Settlement(
       commitment.prevStateRoot,
       commitment.newStateRoot,
       commitment.withdrawalRoot,
-      commitment.dataHash,
+      commitment.daPayload!,
       commitment.signature,
       {
         from: DEFAULT_DEPLOYER_EVM
@@ -359,7 +499,7 @@ export async function simulateBatch2Settlement(
         commitment.prevStateRoot,
         commitment.newStateRoot,
         commitment.withdrawalRoot,
-        commitment.dataHash,
+        commitment.daPayload!,
         commitment.signature,
         {
           from: DEFAULT_DEPLOYER_EVM

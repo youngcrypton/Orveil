@@ -1,5 +1,6 @@
 import { expect } from "chai";
 import { ethers } from "hardhat";
+import type { JsonRpcProvider, Signer } from "ethers";
 import * as dotenv from "dotenv";
 import {
   simulateDeposit,
@@ -31,11 +32,17 @@ dotenv.config();
 describe("Sub-Phase 3.2 Layer 1: Live On-Chain Multi-Asset Vault Ingress Pipeline (Zero Mocks)", function () {
   this.timeout(60000); // 60s for live Diana assertions
 
-  let provider: ethers.JsonRpcProvider;
-  let signer: ethers.Signer;
+  let provider: JsonRpcProvider;
+  let signer: Signer;
   let signerAddress: string;
 
   before(async function () {
+    if (!process.env.DEPLOYER_PRIVATE_KEY) {
+      console.log("    [SKIPPED] Live Vault Ingress test suite skipped: DEPLOYER_PRIVATE_KEY not set.");
+      this.skip();
+      return;
+    }
+
     provider = new ethers.JsonRpcProvider(DEFAULT_DIANA_RPC, undefined, {
       staticNetwork: ethers.Network.from(DIANA_CHAIN_ID)
     });

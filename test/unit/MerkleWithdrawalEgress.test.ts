@@ -1,5 +1,6 @@
 import { expect } from "chai";
 import { ethers } from "hardhat";
+import type { JsonRpcProvider, Signer } from "ethers";
 import * as dotenv from "dotenv";
 import * as fs from "fs";
 import * as path from "path";
@@ -36,12 +37,18 @@ dotenv.config();
 describe("Sub-Phase 3.2 Layer 3: Live On-Chain Trustless Merkle Withdrawal Egress Execution (Zero Mocks)", function () {
   this.timeout(90000); // 90s for live Diana network operations
 
-  let provider: ethers.JsonRpcProvider;
-  let signer: ethers.Signer;
+  let provider: JsonRpcProvider;
+  let signer: Signer;
   let signerAddress: string;
   let onChainLatestBatchId: number;
 
   before(async function () {
+    if (!process.env.DEPLOYER_PRIVATE_KEY) {
+      console.log("    [SKIPPED] Live Merkle withdrawal egress test suite skipped: DEPLOYER_PRIVATE_KEY not set.");
+      this.skip();
+      return;
+    }
+
     provider = new ethers.JsonRpcProvider(DEFAULT_DIANA_RPC, undefined, {
       staticNetwork: ethers.Network.from(DIANA_CHAIN_ID)
     });
@@ -130,6 +137,8 @@ describe("Sub-Phase 3.2 Layer 3: Live On-Chain Trustless Merkle Withdrawal Egres
       const balanceBefore = await provider.getBalance(DEFAULT_SETTLER_ADDRESS);
       const testLeaf = computeWithdrawalLeaf(
         DIANA_CHAIN_ID,
+        DEFAULT_SETTLER_ADDRESS,
+        1,
         0,
         signerAddress,
         ethers.ZeroAddress,

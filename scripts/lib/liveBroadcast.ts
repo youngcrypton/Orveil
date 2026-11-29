@@ -11,6 +11,8 @@ import {
 } from "./dryRunSimulation";
 import {
   estimateCompliantGasPrice,
+  queryEvmWindowStatus,
+  assertScopedEvmWindow,
   DIANA_CHAIN_ID,
   DEFAULT_HEADROOM_PERCENT,
   DIANA_MIN_GAS_FLOOR_WEI
@@ -18,6 +20,10 @@ import {
 import { BatchCommitmentPayload } from "../../sequencer/batchSequencer";
 import { OreVeilSettler } from "../../typechain-types/contracts/OreVeilSettler";
 import { OreVeilSettler__factory } from "../../typechain-types/factories/contracts/OreVeilSettler__factory";
+import {
+  encodeBatchDA,
+  createCanonicalEmptyBatchPayload
+} from "../../sequencer/batchEncoding";
 
 dotenv.config();
 
@@ -35,6 +41,7 @@ export interface BroadcastOptions {
   gasLimit?: bigint;
   confirmations?: number;
   skipPreflightSimulation?: boolean;
+  skipEvmWindowCheck?: boolean;
   restUrl?: string;
 }
 
@@ -159,6 +166,22 @@ export async function broadcastBatchSettlement(
   const signer = resolveDeployerSigner(provider, options);
   const deployerAddress = await signer.getAddress();
 
+  // Step 0: QoreX 1.2.5 / Diana Scoped EVM Window Gate (for V2 live Diana broadcasts)
+  if (
+    !options?.skipEvmWindowCheck &&
+    settlerAddress.toLowerCase() !== DEFAULT_SETTLER_ADDRESS.toLowerCase()
+  ) {
+    const net = await provider.getNetwork();
+    if (Number(net.chainId) === DIANA_CHAIN_ID) {
+      const { evmToQor } = await import("@qorechain/sdk");
+      const windowReport = await queryEvmWindowStatus({
+        restUrl: options?.restUrl,
+        address: evmToQor(deployerAddress)
+      });
+      assertScopedEvmWindow(windowReport, settlerAddress, 1n);
+    }
+  }
+
   // Step 1: Pre-Flight Simulation Gate (Method 1)
   if (!options?.skipPreflightSimulation) {
     const simReport = await simulateBatchSettlement(payload, {
@@ -186,13 +209,16 @@ export async function broadcastBatchSettlement(
   const gasLimit = options?.gasLimit ?? DEFAULT_BROADCAST_GAS_LIMIT;
   const settler = OreVeilSettler__factory.connect(settlerAddress, signer);
 
+  const daPayload = (payload as any).daPayload ??
+    ethers.hexlify(encodeBatchDA(createCanonicalEmptyBatchPayload(payload.batchId, 0n)));
+
   // Step 4: Broadcast Live On-Chain Transaction to Diana Testnet
   const tx = await settler.settleBatch(
     BigInt(payload.batchId),
     payload.prevStateRoot,
     payload.newStateRoot,
     payload.withdrawalRoot,
-    payload.dataHash,
+    daPayload,
     payload.signature,
     {
       gasPrice: gasConfig.effectiveGasPriceWei,

@@ -4,6 +4,7 @@ import {
   OrderSide,
   KemKeypair,
   generateKemKeypair,
+  createVerifiedKemContext,
   sealOrder,
   decapsulateAndDecryptOrder,
   ML_KEM_1024_CIPHERTEXT_SIZE
@@ -111,12 +112,12 @@ export function generateFuzzOrders(options: FuzzOrderOptions = {}): OrderParams[
     );
     const limitPrice = ethers.parseEther(priceEth.toFixed(6));
 
-    // Amount between 0.1 QOR and 10.0 QOR (6 decimals for native QOR)
+    // Amount between 0.1 QOR and 10.0 QOR (18 decimals for EVM Native QOR)
     const amountQor = prng.nextRange(
       options.minAmountQor ?? 0.1,
       options.maxAmountQor ?? 10.0
     );
-    const amount = ethers.parseUnits(amountQor.toFixed(6), 6);
+    const amount = ethers.parseUnits(amountQor.toFixed(6), 18);
 
     orders.push({
       trader: ethers.getAddress(traderHex),
@@ -189,6 +190,22 @@ export function runBitFlipGauntlet(
   allRejected: boolean;
 } {
   const kp = keypair ?? generateKemKeypair();
+  const sequencerAddress = "0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44";
+  const kemFingerprint = ethers.keccak256(kp.publicKey);
+  const kemContext = createVerifiedKemContext({
+    registryResponse: {
+      found: true,
+      key: {
+        address: sequencerAddress,
+        algorithm_id: 2,
+        algorithm_name: "ML-KEM-1024",
+        public_key: Buffer.from(kp.publicKey).toString("base64")
+      }
+    },
+    expectedSequencerAddress: sequencerAddress,
+    contractKemKeyHash: kemFingerprint,
+    isRotationPaused: false
+  });
   let rejections = 0;
 
   for (let i = 0; i < rounds; i++) {
@@ -200,10 +217,18 @@ export function runBitFlipGauntlet(
       amount: ethers.parseUnits((1 + (i % 5)).toString(), 6),
       limitPrice: ethers.parseEther((10 + i).toString()),
       nonce: i + 1,
-      expiryBlock: 12_000_000
+      expiryBlock: 12_000_000,
+      sigType: "ECDSA",
+      signature: "0x" + "aa".repeat(65)
     };
 
-    const envelope = sealOrder(validOrder, kp.publicKey, 9800, 100);
+    const envelope = sealOrder(
+      validOrder,
+      kemContext,
+      100,
+      9800,
+      sequencerAddress
+    );
 
     // Pick a tamper target: 0 = ciphertext, 1 = IV, 2 = authTag, 3 = payload
     const target = i % 4;
@@ -232,7 +257,7 @@ export function runBitFlipGauntlet(
     }
 
     try {
-      decapsulateAndDecryptOrder(envelope, kp.secretKey);
+      decapsulateAndDecryptOrder(envelope, kp.secretKey, { skipSignatureVerification: true });
       // If it doesn't throw, tamper was not caught!
     } catch {
       rejections++;
@@ -270,11 +295,16 @@ export function runMerkleScalabilityGauntlet(
             (i + 1).toString(16).padStart(40, "0")
         ),
         asset: ethers.ZeroAddress,
-        amount: ethers.parseUnits((i + 1).toString(), 6)
+        amount: ethers.parseUnits((i + 1).toString(), 18)
       });
     }
 
-    const { tree, root, getProof } = buildWithdrawalTree(claims, 9800);
+    const { tree, root, getProof } = buildWithdrawalTree(
+      claims,
+      9800,
+      "0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44",
+      1
+    );
 
     for (let i = 0; i < size; i++) {
       const leaf = tree.leaves[i];

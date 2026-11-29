@@ -7,6 +7,7 @@ import {
 } from "../../scripts/lib/offchainPipeline";
 import { OrderParams, generateKemKeypair } from "../../client/orderClient";
 import { BatchSequencer } from "../../sequencer/batchSequencer";
+import { registerTokenDecimals } from "../../sequencer/matchingEngine";
 import {
   ML_DSA_87_PUBLIC_KEY_LENGTH,
   ML_DSA_87_SIGNATURE_LENGTH
@@ -22,26 +23,27 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
   let carol: TraderIdentity;
 
   const NATIVE_QOR = ethers.ZeroAddress;
-  const FUSD_TOKEN = "0x97143DCE481434C686e5c83E6D012dACfEc263CA";
+  const FUSD_TOKEN = ethers.getAddress("0x97143DCE481434C686e5c83E6D012dACfEc263CA".toLowerCase());
   const CHAIN_ID = 9800;
 
   beforeEach(function () {
+    registerTokenDecimals(FUSD_TOKEN, 18);
     // Instantiate pipeline with keys from deployments/
     pipeline = new OffchainRollupPipeline({ chainId: CHAIN_ID });
 
     // Setup deterministic traders with initial balances:
     // Alice: holds 10,000 fUSD (Quote token) to buy QOR
-    // Bob: holds 500 QOR (Base token) to sell for fUSD
-    // Carol: holds 5,000 fUSD and 200 QOR for liquidity
+    // Bob: holds 500 QOR (18-decimal EVM wei) to sell for fUSD
+    // Carol: holds 5,000 fUSD and 200 QOR (18-decimal EVM wei) for liquidity
     alice = OffchainRollupPipeline.createDeterministicTrader("alice", [
       { asset: FUSD_TOKEN, amount: ethers.parseEther("10000") }
     ]);
     bob = OffchainRollupPipeline.createDeterministicTrader("bob", [
-      { asset: NATIVE_QOR, amount: 500_000_000n } // 500 QOR (6 decimals)
+      { asset: NATIVE_QOR, amount: ethers.parseEther("500") } // 500 QOR (18 decimals)
     ]);
     carol = OffchainRollupPipeline.createDeterministicTrader("carol", [
       { asset: FUSD_TOKEN, amount: ethers.parseEther("5000") },
-      { asset: NATIVE_QOR, amount: 200_000_000n } // 200 QOR (6 decimals)
+      { asset: NATIVE_QOR, amount: ethers.parseEther("200") } // 200 QOR (18 decimals)
     ]);
 
     pipeline.initializeLedger([alice, bob, carol]);
@@ -68,7 +70,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
           baseToken: NATIVE_QOR,
           quoteToken: FUSD_TOKEN,
           side: "BUY",
-          amount: 100_000_000n, // 100 QOR
+          amount: ethers.parseEther("100"), // 100 QOR
           limitPrice: ethers.parseEther("2.0"), // $2.00 per QOR
           nonce: 1,
           expiryBlock: 10500000
@@ -78,7 +80,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
           baseToken: NATIVE_QOR,
           quoteToken: FUSD_TOKEN,
           side: "SELL",
-          amount: 100_000_000n, // 100 QOR
+          amount: ethers.parseEther("100"), // 100 QOR
           limitPrice: ethers.parseEther("2.0"), // $2.00 per QOR
           nonce: 1,
           expiryBlock: 10500000
@@ -131,7 +133,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
         baseToken: NATIVE_QOR,
         quoteToken: FUSD_TOKEN,
         side: "BUY",
-        amount: 50_000_000n,
+        amount: ethers.parseEther("50"),
         limitPrice: ethers.parseEther("2.5"),
         nonce: 42,
         expiryBlock: 10600000
@@ -160,7 +162,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
           baseToken: NATIVE_QOR,
           quoteToken: FUSD_TOKEN,
           side: "BUY",
-          amount: 100_000_000n,
+          amount: ethers.parseEther("100"),
           limitPrice: ethers.parseEther("2.2"),
           nonce: 1,
           expiryBlock: 10500000
@@ -170,7 +172,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
           baseToken: NATIVE_QOR,
           quoteToken: FUSD_TOKEN,
           side: "BUY",
-          amount: 50_000_000n,
+          amount: ethers.parseEther("50"),
           limitPrice: ethers.parseEther("2.0"),
           nonce: 1,
           expiryBlock: 10500000
@@ -180,7 +182,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
           baseToken: NATIVE_QOR,
           quoteToken: FUSD_TOKEN,
           side: "SELL",
-          amount: 150_000_000n,
+          amount: ethers.parseEther("150"),
           limitPrice: ethers.parseEther("1.8"),
           nonce: 1,
           expiryBlock: 10500000
@@ -190,6 +192,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
       const config: OffchainBatchConfig = {
         batchId: 1,
         epochId: 1,
+        currentL1BlockNumber: 10400000,
         baseToken: NATIVE_QOR,
         quoteToken: FUSD_TOKEN,
         orders
@@ -199,7 +202,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
 
       // Verify uniform clearing price execution
       expect(result.executionResult.clearingPrice).to.be.greaterThan(0n);
-      expect(result.executionResult.totalVolume).to.equal(150_000_000n); // 150 QOR matched
+      expect(result.executionResult.totalVolume).to.equal(ethers.parseEther("150")); // 150 QOR matched
 
       // Total base token conservation check: sum of debits === sum of credits
       let totalBaseCredited = 0n;
@@ -230,6 +233,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
       const config: OffchainBatchConfig = {
         batchId: 1,
         epochId: 1,
+        currentL1BlockNumber: 10400000,
         baseToken: NATIVE_QOR,
         quoteToken: FUSD_TOKEN,
         orders: [
@@ -238,7 +242,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
             baseToken: NATIVE_QOR,
             quoteToken: FUSD_TOKEN,
             side: "BUY",
-            amount: 50_000_000n,
+            amount: ethers.parseEther("50"),
             limitPrice: ethers.parseEther("2.0"),
             nonce: 1,
             expiryBlock: 10500000
@@ -248,7 +252,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
             baseToken: NATIVE_QOR,
             quoteToken: FUSD_TOKEN,
             side: "SELL",
-            amount: 50_000_000n,
+            amount: ethers.parseEther("50"),
             limitPrice: ethers.parseEther("2.0"),
             nonce: 1,
             expiryBlock: 10500000
@@ -267,6 +271,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
       const config: OffchainBatchConfig = {
         batchId: 1,
         epochId: 1,
+        currentL1BlockNumber: 10400000,
         baseToken: NATIVE_QOR,
         quoteToken: FUSD_TOKEN,
         orders: [],
@@ -275,7 +280,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
             index: 0,
             recipient: bob.address,
             asset: NATIVE_QOR,
-            amount: 10_000_000n // 10 QOR withdrawal
+            amount: ethers.parseEther("10") // 10 QOR withdrawal
           }
         ]
       };
@@ -290,6 +295,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
       const batch1Config: OffchainBatchConfig = {
         batchId: 1,
         epochId: 1,
+        currentL1BlockNumber: 10400000,
         baseToken: NATIVE_QOR,
         quoteToken: FUSD_TOKEN,
         orders: [
@@ -298,7 +304,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
             baseToken: NATIVE_QOR,
             quoteToken: FUSD_TOKEN,
             side: "BUY",
-            amount: 20_000_000n,
+            amount: ethers.parseEther("20"),
             limitPrice: ethers.parseEther("2.0"),
             nonce: 1,
             expiryBlock: 10500000
@@ -308,7 +314,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
             baseToken: NATIVE_QOR,
             quoteToken: FUSD_TOKEN,
             side: "SELL",
-            amount: 20_000_000n,
+            amount: ethers.parseEther("20"),
             limitPrice: ethers.parseEther("2.0"),
             nonce: 1,
             expiryBlock: 10500000
@@ -321,6 +327,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
       const batch2Config: OffchainBatchConfig = {
         batchId: 2,
         epochId: 2,
+        currentL1BlockNumber: 10400010,
         baseToken: NATIVE_QOR,
         quoteToken: FUSD_TOKEN,
         orders: [
@@ -329,7 +336,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
             baseToken: NATIVE_QOR,
             quoteToken: FUSD_TOKEN,
             side: "BUY",
-            amount: 10_000_000n,
+            amount: ethers.parseEther("10"),
             limitPrice: ethers.parseEther("2.0"),
             nonce: 1,
             expiryBlock: 10500000
@@ -339,7 +346,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
             baseToken: NATIVE_QOR,
             quoteToken: FUSD_TOKEN,
             side: "SELL",
-            amount: 10_000_000n,
+            amount: ethers.parseEther("10"),
             limitPrice: ethers.parseEther("2.0"),
             nonce: 2,
             expiryBlock: 10500000
@@ -360,6 +367,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
       const config: OffchainBatchConfig = {
         batchId: 1,
         epochId: 1,
+        currentL1BlockNumber: 10400000,
         baseToken: NATIVE_QOR,
         quoteToken: FUSD_TOKEN,
         orders: [
@@ -368,7 +376,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
             baseToken: NATIVE_QOR,
             quoteToken: FUSD_TOKEN,
             side: "BUY",
-            amount: 25_000_000n,
+            amount: ethers.parseEther("25"),
             limitPrice: ethers.parseEther("2.0"),
             nonce: 1,
             expiryBlock: 10500000
@@ -378,7 +386,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
             baseToken: NATIVE_QOR,
             quoteToken: FUSD_TOKEN,
             side: "SELL",
-            amount: 25_000_000n,
+            amount: ethers.parseEther("25"),
             limitPrice: ethers.parseEther("2.0"),
             nonce: 1,
             expiryBlock: 10500000
@@ -403,6 +411,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
       const config: OffchainBatchConfig = {
         batchId: 1,
         epochId: 1,
+        currentL1BlockNumber: 10400000,
         baseToken: NATIVE_QOR,
         quoteToken: FUSD_TOKEN,
         orders: []
@@ -428,6 +437,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
       const config: OffchainBatchConfig = {
         batchId: 1,
         epochId: 1,
+        currentL1BlockNumber: 10400000,
         baseToken: NATIVE_QOR,
         quoteToken: FUSD_TOKEN,
         orders: [
@@ -436,7 +446,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
             baseToken: NATIVE_QOR,
             quoteToken: FUSD_TOKEN,
             side: "BUY",
-            amount: 50_000_000n,
+            amount: ethers.parseEther("50"),
             limitPrice: ethers.parseEther("2.0"),
             nonce: 1,
             expiryBlock: 10500000
@@ -446,7 +456,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
             baseToken: NATIVE_QOR,
             quoteToken: FUSD_TOKEN,
             side: "SELL",
-            amount: 50_000_000n,
+            amount: ethers.parseEther("50"),
             limitPrice: ethers.parseEther("2.0"),
             nonce: 1,
             expiryBlock: 10500000
@@ -458,7 +468,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
       const result = await pipeline.processBatch(config);
 
       // Verify that full execution outputs were generated
-      expect(result.executionResult.totalVolume).to.equal(50_000_000n);
+      expect(result.executionResult.totalVolume).to.equal(ethers.parseEther("50"));
       expect(result.verifiedLocally).to.be.true;
 
       // Verify that ledger state was completely reverted to before
@@ -475,6 +485,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
       const config: OffchainBatchConfig = {
         batchId: 1,
         epochId: 1,
+        currentL1BlockNumber: 10400000,
         baseToken: NATIVE_QOR,
         quoteToken: FUSD_TOKEN,
         orders: [
@@ -483,7 +494,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
             baseToken: NATIVE_QOR,
             quoteToken: FUSD_TOKEN,
             side: "BUY",
-            amount: 1_000_000_000_000n, // Excessive amount
+            amount: ethers.parseEther("1000000"), // Excessive amount
             limitPrice: ethers.parseEther("2.0"),
             nonce: 1,
             expiryBlock: 10500000
@@ -493,7 +504,7 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
             baseToken: NATIVE_QOR,
             quoteToken: FUSD_TOKEN,
             side: "SELL",
-            amount: 1_000_000_000_000n,
+            amount: ethers.parseEther("1000000"),
             limitPrice: ethers.parseEther("2.0"),
             nonce: 1,
             expiryBlock: 10500000
@@ -513,6 +524,76 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
       // Assert that state was completely restored to before the batch attempt
       expect(pipeline.getStateRoot()).to.equal(stateRootBefore);
       expect(pipeline.ledger.getBalance(alice.address, FUSD_TOKEN)).to.equal(aliceBalanceBefore);
+    });
+  });
+
+  describe("Layer 6: Execution-Time Block Height Freshness & Stale Preflight Rejection", function () {
+    it("should reject orders valid at preflight block once provider advances past expiryBlock at batch processing time", async function () {
+      let currentBlock = 10400000; // Preflight snapshot block
+      const mockProvider = {
+        getNetwork: async () => ({ chainId: BigInt(CHAIN_ID) }),
+        getBlockNumber: async () => currentBlock
+      } as unknown as import("ethers").Provider;
+
+      // Orders expire at block 10400005 (valid at preflight block 10400000)
+      const orders: OrderParams[] = [
+        {
+          trader: alice.address,
+          baseToken: NATIVE_QOR,
+          quoteToken: FUSD_TOKEN,
+          side: "BUY",
+          amount: ethers.parseEther("10"),
+          limitPrice: ethers.parseEther("2.0"),
+          nonce: 1,
+          expiryBlock: 10400005
+        },
+        {
+          trader: bob.address,
+          baseToken: NATIVE_QOR,
+          quoteToken: FUSD_TOKEN,
+          side: "SELL",
+          amount: ethers.parseEther("10"),
+          limitPrice: ethers.parseEther("2.0"),
+          nonce: 1,
+          expiryBlock: 10400005
+        }
+      ];
+
+      // Confirm orders would be valid at preflight block 10400000
+      expect(10400000 <= 10400005).to.be.true;
+
+      // Advance L1 block height past expiryBlock before batch processing begins
+      currentBlock = 10400006;
+
+      // 1. Live provider path fetches 10400006 at batch execution time and rejects expired orders
+      const result = await pipeline.processBatch({
+        batchId: 1,
+        epochId: 1,
+        provider: mockProvider,
+        baseToken: NATIVE_QOR,
+        quoteToken: FUSD_TOKEN,
+        orders
+      });
+      expect(result.executionResult.fills).to.have.lengthOf(0);
+      expect(result.executionResult.totalVolume).to.equal(0n);
+
+      // 2. Passing stale preflight block snapshot alongside live provider must throw
+      let staleRejected = false;
+      try {
+        await pipeline.processBatch({
+          batchId: 1,
+          epochId: 1,
+          currentL1BlockNumber: 10400000, // stale preflight block
+          provider: mockProvider,
+          baseToken: NATIVE_QOR,
+          quoteToken: FUSD_TOKEN,
+          orders
+        });
+      } catch (err: any) {
+        staleRejected = true;
+        expect(err.message).to.include("stale or mismatched currentL1BlockNumber");
+      }
+      expect(staleRejected).to.be.true;
     });
   });
 });
