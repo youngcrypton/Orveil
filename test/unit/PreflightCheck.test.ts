@@ -39,9 +39,9 @@ describe("Sub-Phase 3.1 Layer 1: Pre-Flight Environment & Account Solvency Pipel
   });
 
   describe("Suite 1: Local Key Integrity & Diagnostic Validations", function () {
-    it("should verify live sequencer ML-DSA-87 key from deployments/sequencer-key.json", function () {
-      const keyPath = path.join(process.cwd(), "deployments", "sequencer-key.json");
-      expect(fs.existsSync(keyPath), "sequencer-key.json must exist").to.be.true;
+    it("should verify active V2 sequencer ML-DSA-87 key from deployments/account-pqc-key.json", function () {
+      const keyPath = path.join(process.cwd(), "deployments", "account-pqc-key.json");
+      expect(fs.existsSync(keyPath), "account-pqc-key.json must exist").to.be.true;
 
       const data = JSON.parse(fs.readFileSync(keyPath, "utf8"));
       expect(data).to.have.property("publicKey");

@@ -26,8 +26,10 @@ import {
 import { encodeBatchDA } from "../../sequencer/batchEncoding";
 import {
   CometBftClient,
+  CometBftHeader,
   CometSignedCommitResponse,
   CometValidatorEntry,
+  computeCometBftHeaderHash,
   encodeCanonicalVoteSignBytes,
   authenticateCometValidatorSet
 } from "../../sequencer/depositIngestor";
@@ -101,10 +103,36 @@ function createCometFixture(cosmosChainId: string, baseTimeMs = Date.now() - 120
     .validatorsHash0x.replace(/^0x/, "")
     .toUpperCase();
 
-  function buildCommit(height: number, blockHash0x: string, nextValsHashHex = validatorsHashHex): CometSignedCommitResponse {
+  const makeHeader = (height: number, nextValsHashHex = validatorsHashHex): CometBftHeader => {
     const timeIso = new Date(baseTimeMs + height * 500).toISOString();
-    const blockHashHex = blockHash0x.replace(/^0x/, "").toUpperCase();
-    const appHashHex = "AA".repeat(32);
+    const prevHashNo0x = crypto.createHash("sha256").update(`prev-${height - 1}`).digest("hex").toUpperCase();
+    const prevPartsHash = crypto.createHash("sha256").update(`pp-${height - 1}`).digest("hex").toUpperCase();
+    return {
+      version: { block: "11", app: "0" },
+      chain_id: cosmosChainId,
+      height: String(height),
+      time: timeIso,
+      last_block_id: { hash: prevHashNo0x, parts: { total: 1, hash: prevPartsHash } },
+      last_commit_hash: crypto.createHash("sha256").update(`lc-${height}`).digest("hex").toUpperCase(),
+      data_hash: crypto.createHash("sha256").update(`data-${height}`).digest("hex").toUpperCase(),
+      validators_hash: validatorsHashHex,
+      next_validators_hash: nextValsHashHex,
+      consensus_hash: crypto.createHash("sha256").update(`cons-${cosmosChainId}`).digest("hex").toUpperCase(),
+      app_hash: "AA".repeat(32),
+      last_results_hash: crypto.createHash("sha256").update(`res-${height}`).digest("hex").toUpperCase(),
+      evidence_hash: crypto.createHash("sha256").digest("hex").toUpperCase(),
+      proposer_address: valAddress
+    };
+  };
+
+  function blockHash(height: number, nextValsHashHex = validatorsHashHex): string {
+    return computeCometBftHeaderHash(makeHeader(height, nextValsHashHex));
+  }
+
+  function buildCommit(height: number, blockHash0x?: string, nextValsHashHex = validatorsHashHex): CometSignedCommitResponse {
+    const header = makeHeader(height, nextValsHashHex);
+    const timeIso = header.time;
+    const blockHashHex = (blockHash0x ?? computeCometBftHeaderHash(header)).replace(/^0x/, "").toUpperCase();
     const signBytes = encodeCanonicalVoteSignBytes({
       chainId: cosmosChainId,
       height,
@@ -117,14 +145,7 @@ function createCometFixture(cosmosChainId: string, baseTimeMs = Date.now() - 120
     const sig = crypto.sign(null, signBytes, privateKey).toString("base64");
     return {
       signed_header: {
-        header: {
-          chain_id: cosmosChainId,
-          height: String(height),
-          time: timeIso,
-          validators_hash: validatorsHashHex,
-          next_validators_hash: nextValsHashHex,
-          app_hash: appHashHex
-        },
+        header,
         commit: {
           height: String(height),
           round: 0,
@@ -142,7 +163,7 @@ function createCometFixture(cosmosChainId: string, baseTimeMs = Date.now() - 120
     };
   }
 
-  return { validators, validatorsHashHex, buildCommit };
+  return { validators, validatorsHashHex, blockHash, buildCommit };
 }
 
 function h32(label: string): string {
@@ -868,9 +889,8 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
       `;
 
       await new Promise<void>((resolve, reject) => {
-        const child = spawn("npx", ["ts-node", "-e", childScript], {
+        const child = spawn(process.execPath, ["-r", "ts-node/register/transpile-only", "-e", childScript], {
           cwd: process.cwd(),
-          shell: true,
           stdio: ["ignore", "pipe", "pipe"]
         });
         let out = "";
@@ -1476,7 +1496,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
         25n,
         FEE_VAULT,
         undefined,
-        { blockNumber: 102n, blockHash: h32("blk-102") }
+        { blockNumber: 102n, blockHash: comet.blockHash(102) }
       );
 
       const dep1Log = encodeDepositedLog(TRADER_A, NATIVE_QOR, qorDeposit);
@@ -1512,7 +1532,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
         0n,
         FEE_VAULT,
         undefined,
-        { blockNumber: 105n, blockHash: h32("blk-105") }
+        { blockNumber: 105n, blockHash: comet.blockHash(105) }
       );
       const fraudRoot = h32("fraud-root-2");
       const batch2Log = encodeBatchSettledLog(
@@ -1539,8 +1559,8 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
       for (let bn = 100; bn <= 115; bn++) {
         blocks.set(bn, {
           number: bn,
-          hash: h32(`blk-${bn}`),
-          parentHash: h32(`blk-${bn - 1}`),
+          hash: comet.blockHash(bn),
+          parentHash: comet.blockHash(bn - 1),
           timestamp: 1700000000 + bn * 2,
           stateRoot: "0x" + "aa".repeat(32)
         });
@@ -1552,7 +1572,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
           topics: dep1Log.topics,
           data: dep1Log.data,
           blockNumber: 101,
-          blockHash: h32("blk-101"),
+          blockHash: comet.blockHash(101),
           transactionHash: h32("tx-dep-1"),
           index: 0
         },
@@ -1561,7 +1581,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
           topics: dep2Log.topics,
           data: dep2Log.data,
           blockNumber: 102,
-          blockHash: h32("blk-102"),
+          blockHash: comet.blockHash(102),
           transactionHash: h32("tx-dep-2"),
           index: 0
         },
@@ -1570,7 +1590,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
           topics: batch1Log.topics,
           data: batch1Log.data,
           blockNumber: 105,
-          blockHash: h32("blk-105"),
+          blockHash: comet.blockHash(105),
           transactionHash: h32("tx-batch-1"),
           index: 0
         },
@@ -1579,7 +1599,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
           topics: w1Log.topics,
           data: w1Log.data,
           blockNumber: 108,
-          blockHash: h32("blk-108"),
+          blockHash: comet.blockHash(108),
           transactionHash: h32("tx-w-1"),
           index: 0
         },
@@ -1588,7 +1608,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
           topics: batch2Log.topics,
           data: batch2Log.data,
           blockNumber: 112,
-          blockHash: h32("blk-112"),
+          blockHash: comet.blockHash(112),
           transactionHash: h32("tx-batch-2"),
           index: 0
         }
@@ -1615,7 +1635,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
         },
         getTransactionReceipt: async (txHash: string) => {
           if (txHash === h32("tx-w-1")) {
-            return { transactionHash: txHash, blockNumber: 108, blockHash: h32("blk-108"), status: 1 };
+            return { transactionHash: txHash, blockNumber: 108, blockHash: comet.blockHash(108), status: 1 };
           }
           return null;
         }
@@ -1634,9 +1654,9 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
       const trustedCheckpoint100 = {
         cosmosChainId: COSMOS_CHAIN_ID,
         trustedHeight: 100,
-        trustedBlockHash: h32("blk-100"),
+        trustedBlockHash: comet.blockHash(100),
         trustedValidatorsHash: "0x" + comet.validatorsHashHex.toLowerCase(),
-        signedHeader: comet.buildCommit(100, h32("blk-100")),
+        signedHeader: comet.buildCommit(100),
         validators: comet.validators
       };
 
@@ -1736,8 +1756,8 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
       for (let bn = 100; bn <= 106; bn++) {
         blocks.set(bn, {
           number: bn,
-          hash: h32(`blk-${bn}`),
-          parentHash: h32(`blk-${bn - 1}`),
+          hash: cometA.blockHash(bn),
+          parentHash: cometA.blockHash(bn - 1),
           timestamp: 1700000000 + bn * 2,
           stateRoot: "0x" + "aa".repeat(32)
         });
@@ -1780,7 +1800,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
         chainId: CHAIN_ID,
         startBlock: 101,
         cometClient: {
-          getCommit: async (h: number) => cometB.buildCommit(h, h32(`blk-${h}`)),
+          getCommit: async (h: number) => cometB.buildCommit(h),
           getValidators: async () => cometB.validators
         },
         cosmosChainId: COSMOS_CHAIN_ID
@@ -1797,13 +1817,21 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
       expect(threwUnanchored).to.be.true;
 
       // 3. Pinned at cometA (#100), RPC serves internally consistent fabricated validator set cometB -> rejected!
+      const wrongValsBlocks = new Map(blocks);
+      wrongValsBlocks.set(104, {
+        number: 104,
+        hash: cometB.blockHash(104),
+        parentHash: blocks.get(103)!.hash,
+        timestamp: 1700000000 + 104 * 2,
+        stateRoot: "0x" + "aa".repeat(32)
+      });
       const wtWrongVals = new OreVeilWatchtower({
-        provider: makeProvider(),
+        provider: makeProvider(wrongValsBlocks),
         settlerAddress: SETTLER,
         chainId: CHAIN_ID,
         startBlock: 101,
         cometClient: {
-          getCommit: async (h: number) => cometB.buildCommit(h, h32(`blk-${h}`)),
+          getCommit: async (h: number) => cometB.buildCommit(h),
           getValidators: async () => cometB.validators
         },
         cosmosChainId: COSMOS_CHAIN_ID,
@@ -1812,9 +1840,9 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
         trustedCheckpoint: {
           cosmosChainId: COSMOS_CHAIN_ID,
           trustedHeight: 100,
-          trustedBlockHash: h32("blk-100"),
+          trustedBlockHash: cometA.blockHash(100),
           trustedValidatorsHash: "0x" + cometA.validatorsHashHex.toLowerCase(),
-          signedHeader: cometA.buildCommit(100, h32("blk-100")),
+          signedHeader: cometA.buildCommit(100),
           validators: cometA.validators
         }
       });
@@ -1836,7 +1864,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
         chainId: CHAIN_ID,
         startBlock: 101,
         cometClient: {
-          getCommit: async (h: number) => cometA.buildCommit(h, h32(`blk-${h}`)),
+          getCommit: async (h: number) => cometA.buildCommit(h),
           getValidators: async () => cometA.validators
         },
         cosmosChainId: COSMOS_CHAIN_ID,
@@ -1844,9 +1872,9 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
         trustedCheckpoint: {
           cosmosChainId: COSMOS_CHAIN_ID,
           trustedHeight: 100,
-          trustedBlockHash: h32("blk-100"),
+          trustedBlockHash: cometA.blockHash(100),
           trustedValidatorsHash: "0x" + cometA.validatorsHashHex.toLowerCase(),
-          signedHeader: cometA.buildCommit(100, h32("blk-100")),
+          signedHeader: cometA.buildCommit(100),
           validators: cometA.validators,
           trustingPeriodMs: 10000
         }
@@ -1865,16 +1893,31 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
       expect(threwExpired).to.be.true;
 
       // 5. Bisection across smooth rotation (100 [A] -> 101 [A, next=B] -> 102 [B]) + parentHash tamper check
+      const bisectBlocks = new Map<
+        number,
+        { number: number; hash: string; parentHash: string; timestamp: number; stateRoot: string }
+      >();
+      const b100Hash = cometA.blockHash(100);
+      const b101Hash = cometA.blockHash(101, cometB.validatorsHashHex);
+      const b102Hash = cometB.blockHash(102);
+      const b103Hash = cometB.blockHash(103);
+      const b104Hash = cometB.blockHash(104);
+      bisectBlocks.set(100, { number: 100, hash: b100Hash, parentHash: cometA.blockHash(99), timestamp: 1700000200, stateRoot: "0x" + "aa".repeat(32) });
+      bisectBlocks.set(101, { number: 101, hash: b101Hash, parentHash: b100Hash, timestamp: 1700000202, stateRoot: "0x" + "aa".repeat(32) });
+      bisectBlocks.set(102, { number: 102, hash: b102Hash, parentHash: b101Hash, timestamp: 1700000204, stateRoot: "0x" + "aa".repeat(32) });
+      bisectBlocks.set(103, { number: 103, hash: b103Hash, parentHash: b102Hash, timestamp: 1700000206, stateRoot: "0x" + "aa".repeat(32) });
+      bisectBlocks.set(104, { number: 104, hash: b104Hash, parentHash: b103Hash, timestamp: 1700000208, stateRoot: "0x" + "aa".repeat(32) });
+
       const wtBisect = new OreVeilWatchtower({
-        provider: makeProvider(),
+        provider: makeProvider(bisectBlocks),
         settlerAddress: SETTLER,
         chainId: CHAIN_ID,
         startBlock: 101,
         cometClient: {
           getCommit: async (h: number) => {
-            if (h === 100) return cometA.buildCommit(100, h32("blk-100"));
-            if (h === 101) return cometA.buildCommit(101, h32("blk-101"), cometB.validatorsHashHex);
-            return cometB.buildCommit(h, h32(`blk-${h}`));
+            if (h === 100) return cometA.buildCommit(100);
+            if (h === 101) return cometA.buildCommit(101, undefined, cometB.validatorsHashHex);
+            return cometB.buildCommit(h);
           },
           getValidators: async (h: number) => (h <= 101 ? cometA.validators : cometB.validators)
         },
@@ -1884,9 +1927,9 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
         trustedCheckpoint: {
           cosmosChainId: COSMOS_CHAIN_ID,
           trustedHeight: 100,
-          trustedBlockHash: h32("blk-100"),
+          trustedBlockHash: b100Hash,
           trustedValidatorsHash: "0x" + cometA.validatorsHashHex.toLowerCase(),
-          signedHeader: cometA.buildCommit(100, h32("blk-100")),
+          signedHeader: cometA.buildCommit(100),
           validators: cometA.validators
         }
       });
@@ -1905,7 +1948,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
       badBlocks.set(102, {
         number: 102,
         hash: h32("tampered-102"),
-        parentHash: h32("blk-101"),
+        parentHash: cometA.blockHash(101),
         timestamp: 1700000204,
         stateRoot: "0x" + "aa".repeat(32)
       });
@@ -1915,7 +1958,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
         chainId: CHAIN_ID,
         startBlock: 101,
         cometClient: {
-          getCommit: async (h: number) => cometA.buildCommit(h, h32(`blk-${h}`)),
+          getCommit: async (h: number) => cometA.buildCommit(h),
           getValidators: async () => cometA.validators
         },
         cosmosChainId: COSMOS_CHAIN_ID,
@@ -1924,9 +1967,9 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
         trustedCheckpoint: {
           cosmosChainId: COSMOS_CHAIN_ID,
           trustedHeight: 100,
-          trustedBlockHash: h32("blk-100"),
+          trustedBlockHash: cometA.blockHash(100),
           trustedValidatorsHash: "0x" + cometA.validatorsHashHex.toLowerCase(),
-          signedHeader: cometA.buildCommit(100, h32("blk-100")),
+          signedHeader: cometA.buildCommit(100),
           validators: cometA.validators
         }
       });
@@ -1958,7 +2001,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
         batchId: 1n,
         epochId: 1n,
         depositCutoffBlockNumber: 100n,
-        depositCutoffBlockHash: h32("blk-100"),
+        depositCutoffBlockHash: comet.blockHash(100),
         markets: [],
         withdrawals: []
       });
@@ -2008,7 +2051,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
         type: "0x2",
         transactionHash: parsedTx.hash!,
         blockNumber: "0x65",
-        blockHash: h32("blk-101"),
+        blockHash: comet.blockHash(101),
         status: "0x1",
         cumulativeGasUsed: "0x186a0",
         logsBloom: "0x" + "00".repeat(256),
@@ -2034,8 +2077,8 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
           100,
           {
             number: 100,
-            hash: h32("blk-100"),
-            parentHash: h32("blk-99"),
+            hash: comet.blockHash(100),
+            parentHash: comet.blockHash(99),
             timestamp: 1700000200,
             stateRoot: "0x" + "aa".repeat(32),
             transactionsRoot: emptyMpt,
@@ -2048,8 +2091,8 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
           101,
           {
             number: 101,
-            hash: h32("blk-101"),
-            parentHash: h32("blk-100"),
+            hash: comet.blockHash(101),
+            parentHash: comet.blockHash(100),
             timestamp: 1700000202,
             stateRoot: "0x" + "aa".repeat(32),
             transactionsRoot: txRoot101,
@@ -2083,7 +2126,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
                 topics: batch1Log.topics,
                 data: batch1Log.data,
                 blockNumber: 101,
-                blockHash: h32("blk-101"),
+                blockHash: comet.blockHash(101),
                 transactionHash: parsedTx.hash!,
                 index: 0
               },
@@ -2104,16 +2147,16 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
         chainId: CHAIN_ID,
         startBlock: 101,
         cometClient: {
-          getCommit: async (h: number) => comet.buildCommit(h, h32(`blk-${h}`)),
+          getCommit: async (h: number) => comet.buildCommit(h),
           getValidators: async () => comet.validators
         },
         cosmosChainId: COSMOS_CHAIN_ID,
         trustedCheckpoint: {
           cosmosChainId: COSMOS_CHAIN_ID,
           trustedHeight: 100,
-          trustedBlockHash: h32("blk-100"),
+          trustedBlockHash: comet.blockHash(100),
           trustedValidatorsHash: "0x" + comet.validatorsHashHex.toLowerCase(),
-          signedHeader: comet.buildCommit(100, h32("blk-100")),
+          signedHeader: comet.buildCommit(100),
           validators: comet.validators
         }
       });
@@ -2134,16 +2177,16 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
         chainId: CHAIN_ID,
         startBlock: 101,
         cometClient: {
-          getCommit: async (h: number) => comet.buildCommit(h, h32(`blk-${h}`)),
+          getCommit: async (h: number) => comet.buildCommit(h),
           getValidators: async () => comet.validators
         },
         cosmosChainId: COSMOS_CHAIN_ID,
         trustedCheckpoint: {
           cosmosChainId: COSMOS_CHAIN_ID,
           trustedHeight: 100,
-          trustedBlockHash: h32("blk-100"),
+          trustedBlockHash: comet.blockHash(100),
           trustedValidatorsHash: "0x" + comet.validatorsHashHex.toLowerCase(),
-          signedHeader: comet.buildCommit(100, h32("blk-100")),
+          signedHeader: comet.buildCommit(100),
           validators: comet.validators
         }
       });
@@ -2286,8 +2329,8 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
         for (let bn = 100; bn <= 105; bn++) {
           blocks.set(bn, {
             number: bn,
-            hash: h32(`blk-${bn}`),
-            parentHash: h32(`blk-${bn - 1}`),
+            hash: comet.blockHash(bn),
+            parentHash: comet.blockHash(bn - 1),
             timestamp: 1700000000 + bn * 2,
             stateRoot: "0x" + "aa".repeat(32)
           });
@@ -2313,7 +2356,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
                   topics: batchLog.topics,
                   data: batchLog.data,
                   blockNumber: 105,
-                  blockHash: h32("blk-105"),
+                  blockHash: comet.blockHash(105),
                   transactionHash: h32("tx-4"),
                   index: 0
                 }
@@ -2332,7 +2375,7 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
           startBlock: 101,
           feeVault: FEE_VAULT,
           cometClient: {
-            getCommit: async (h: number) => comet.buildCommit(h, h32(`blk-${h}`)),
+            getCommit: async (h: number) => comet.buildCommit(h),
             getValidators: async () => comet.validators
           },
           cosmosChainId: COSMOS_CHAIN_ID,
@@ -2341,9 +2384,9 @@ describe("Stage 6.2B: Custody Accounting, Solvency & Independent Watchtower", fu
           trustedCheckpoint: {
             cosmosChainId: COSMOS_CHAIN_ID,
             trustedHeight: 100,
-            trustedBlockHash: h32("blk-100"),
+            trustedBlockHash: comet.blockHash(100),
             trustedValidatorsHash: "0x" + comet.validatorsHashHex.toLowerCase(),
-            signedHeader: comet.buildCommit(100, h32("blk-100")),
+            signedHeader: comet.buildCommit(100),
             validators: comet.validators
           }
         });

@@ -15,6 +15,7 @@ import {
 import {
   DEFAULT_DIANA_RPC,
   DEFAULT_SETTLER_ADDRESS,
+  ARCHIVED_V1_SETTLER_ADDRESS,
   DEFAULT_DEPLOYER_EVM
 } from "./dryRunSimulation";
 import {
@@ -371,7 +372,7 @@ export async function prepareBatch2Payload(options?: {
 
   // 5. Resolve V2 feeVault and depositCutoff if targeting non-V1 contract, then compute DA payload and hash
   const isHistoricalV1 =
-    settlerAddress.toLowerCase() === DEFAULT_SETTLER_ADDRESS.toLowerCase();
+    settlerAddress.toLowerCase() === ARCHIVED_V1_SETTLER_ADDRESS.toLowerCase();
   let resolvedFeeVault = options?.feeVault;
   if (!resolvedFeeVault && !isHistoricalV1) {
     try {

@@ -13,12 +13,14 @@ import {
 } from "../../watchtower/watcher";
 import {
   CometBftClient,
+  CometBftHeader,
   CometSignedCommitResponse,
   CometValidatorEntry,
   EvmBlockHeader,
   FinalityVerificationError,
   TrustedCometCheckpointInput,
   authenticateCometValidatorSet,
+  computeCometBftHeaderHash,
   encodeCanonicalVoteSignBytes
 } from "../../sequencer/depositIngestor";
 
@@ -76,22 +78,50 @@ function makeMockEvmBlock(number: number, parentHash: string, tag = "d6"): EvmBl
 function buildMockCommit(params: {
   cosmosChainId: string;
   height: number;
-  blockHashHex: string;
+  blockHashHex?: string;
+  lastBlockHashHex?: string;
   stateRootHex: string;
   timestampIso: string;
   validators: MockVal[];
   nextValidators?: MockVal[];
   overrideValidatorsHashHex?: string;
   corruptSignature?: boolean;
-}): { commit: CometSignedCommitResponse; validators: CometValidatorEntry[] } {
+}): { commit: CometSignedCommitResponse; validators: CometValidatorEntry[]; headerHash0x: string } {
   const validatorsHashHex =
     params.overrideValidatorsHashHex ?? computeValHashHex(params.validators);
   const nextValidatorsHashHex = computeValHashHex(
     params.nextValidators ?? params.validators
   );
 
-  const blockHashHexNo0x = params.blockHashHex.replace(/^0x/, "").toUpperCase();
   const appHashHexNo0x = params.stateRootHex.replace(/^0x/, "").toUpperCase();
+  const prevHashNo0x = (params.lastBlockHashHex ?? ethers.ZeroHash).replace(/^0x/, "").toUpperCase();
+  const prevPartsHashHex = crypto
+    .createHash("sha256")
+    .update(`parts-${params.height - 1}-${prevHashNo0x}`)
+    .digest("hex")
+    .toUpperCase();
+  const header: CometBftHeader = {
+    version: { block: "11", app: "0" },
+    chain_id: params.cosmosChainId,
+    height: String(params.height),
+    time: params.timestampIso,
+    last_block_id: {
+      hash: prevHashNo0x,
+      parts: { total: 1, hash: prevPartsHashHex }
+    },
+    last_commit_hash: crypto.createHash("sha256").update(`lc-${params.height}`).digest("hex").toUpperCase(),
+    data_hash: crypto.createHash("sha256").update(`data-${params.height}`).digest("hex").toUpperCase(),
+    validators_hash: validatorsHashHex,
+    next_validators_hash: nextValidatorsHashHex,
+    consensus_hash: crypto.createHash("sha256").update(`cons-${params.cosmosChainId}`).digest("hex").toUpperCase(),
+    app_hash: appHashHexNo0x,
+    last_results_hash: crypto.createHash("sha256").update(`res-${params.height}`).digest("hex").toUpperCase(),
+    evidence_hash: crypto.createHash("sha256").digest("hex").toUpperCase(),
+    proposer_address: params.validators[0].address
+  };
+
+  const headerHash0x = computeCometBftHeaderHash(header);
+  const blockHashHexNo0x = (params.blockHashHex ?? headerHash0x).replace(/^0x/, "").toUpperCase();
   const partsHashHex = crypto
     .createHash("sha256")
     .update(`parts-${params.height}-${blockHashHexNo0x}`)
@@ -121,17 +151,11 @@ function buildMockCommit(params: {
   });
 
   return {
+    headerHash0x,
     commit: {
       canonical: true,
       signed_header: {
-        header: {
-          chain_id: params.cosmosChainId,
-          height: String(params.height),
-          time: params.timestampIso,
-          validators_hash: validatorsHashHex,
-          next_validators_hash: nextValidatorsHashHex,
-          app_hash: appHashHexNo0x
-        },
+        header,
         commit: {
           height: String(params.height),
           round: 0,
@@ -436,33 +460,33 @@ describe("Sub-Phase 4.1: Watchtower Replay Service & Verification Suite (Zero Mo
     let vals: MockVal[];
     let block100: EvmBlockHeader;
     let block101: EvmBlockHeader;
-    let commit100: { commit: CometSignedCommitResponse; validators: CometValidatorEntry[] };
-    let commit101: { commit: CometSignedCommitResponse; validators: CometValidatorEntry[] };
+    let commit100: { commit: CometSignedCommitResponse; validators: CometValidatorEntry[]; headerHash0x: string };
+    let commit101: { commit: CometSignedCommitResponse; validators: CometValidatorEntry[]; headerHash0x: string };
     let trustedCp: TrustedCometCheckpointInput;
     let anchorMs: number;
 
     beforeEach(function () {
       vals = [createMockVal(100n), createMockVal(100n), createMockVal(100n)];
       block100 = makeMockEvmBlock(100, ethers.ZeroHash, "d6");
-      block101 = makeMockEvmBlock(101, block100.hash, "d6");
-
       commit100 = buildMockCommit({
         cosmosChainId: D6_COSMOS_CHAIN_ID,
         height: 100,
-        blockHashHex: block100.hash,
         stateRootHex: block100.stateRoot!,
         timestampIso: new Date(block100.timestamp * 1000).toISOString(),
         validators: vals
       });
+      block100.hash = commit100.headerHash0x;
 
+      block101 = makeMockEvmBlock(101, block100.hash, "d6");
       commit101 = buildMockCommit({
         cosmosChainId: D6_COSMOS_CHAIN_ID,
         height: 101,
-        blockHashHex: block101.hash,
+        lastBlockHashHex: block100.hash,
         stateRootHex: block101.stateRoot!,
         timestampIso: new Date(block101.timestamp * 1000).toISOString(),
         validators: vals
       });
+      block101.hash = commit101.headerHash0x;
 
       trustedCp = {
         cosmosChainId: D6_COSMOS_CHAIN_ID,
@@ -622,7 +646,7 @@ describe("Sub-Phase 4.1: Watchtower Replay Service & Verification Suite (Zero Mo
       const rotatedCommit101 = buildMockCommit({
         cosmosChainId: D6_COSMOS_CHAIN_ID,
         height: 101,
-        blockHashHex: block101.hash,
+        lastBlockHashHex: block100.hash,
         stateRootHex: block101.stateRoot!,
         timestampIso: new Date(block101.timestamp * 1000).toISOString(),
         validators: rotatedVals // does not match commit100's next_validators_hash!
@@ -631,7 +655,8 @@ describe("Sub-Phase 4.1: Watchtower Replay Service & Verification Suite (Zero Mo
         getCommit: async (h: number) => (h === 101 ? rotatedCommit101.commit : null),
         getValidators: async (h: number) => (h === 101 ? rotatedCommit101.validators : [])
       };
-      const mockBlocks = new Map<number, EvmBlockHeader>([[100, block100], [101, block101]]);
+      const rotatedBlock101 = { ...block101, hash: rotatedCommit101.headerHash0x };
+      const mockBlocks = new Map<number, EvmBlockHeader>([[100, block100], [101, rotatedBlock101]]);
       const mockProv = {
         getBlock: async (num: number) => mockBlocks.get(num) ?? null,
         getNetwork: async () => ({ chainId: BigInt(D6_CHAIN_ID) }),

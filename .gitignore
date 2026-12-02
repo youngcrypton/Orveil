@@ -15,7 +15,6 @@ coverage.json
 deployments/*key*
 
 # Internal Project Memory & Tracking Docs
-ARCHITECTURE.md
 PRD.md
 GEMINI.md
 DESIGN.md
@@ -27,20 +26,29 @@ OREVEIL-GROUNDING-AUDIT-REPORT.md
 HOW_ITS_MADE_LOG.md
 TASK-*.md
 
-# Local runtime databases & backups
+# Local runtime databases, lockfiles & backups
 *.db
 *.db-shm
 *.db-wal
+*.db.lock
 deployments/*.db
 deployments/*.db-shm
 deployments/*.db-wal
+deployments/*.db.lock
 backups/
 *.patch
 
-# Local personal assets (keep only README OreVeil logo tracked)
+# Untrusted / local-only scratch scripts
+1.js
+
+# Local personal assets (keep README OreVeil brand assets and real screenshots tracked)
 assets/*
 !assets/brand/
 assets/brand/*
 !assets/brand/oreveil-logo-only.jpg
+!assets/brand/oreveil-github-featured.png
+!assets/brand/oreveil-banner.jpg
+!assets/screenshots/
+!assets/screenshots/*
 profile-assets/
 config.bat

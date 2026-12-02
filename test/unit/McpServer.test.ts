@@ -271,7 +271,11 @@ describe("Sub-Phase 4.0 Milestone C: Model Context Protocol (MCP) Server Integra
 
   describe("D5-6: Explicit V1 vs V2 Target & Withdrawal Leaf Isolation", () => {
     it("resolves V1_READONLY and V2_ACTIVE targets explicitly and fails closed on unknown versions or missing V2 address", async () => {
-      const { resolveMcpSettlerTarget, SETTLER_V1_ADDRESS } = await import("../../mcp/oreveil-server");
+      const { resolveMcpSettlerTarget, SETTLER_V1_ADDRESS, SETTLER_V2_ADDRESS } = await import("../../mcp/oreveil-server");
+
+      const defaultTarget = resolveMcpSettlerTarget();
+      expect(defaultTarget.contractVersion).to.equal("V2_ACTIVE");
+      expect(defaultTarget.settlerAddress).to.equal(SETTLER_V2_ADDRESS);
 
       const v1 = resolveMcpSettlerTarget({ contractVersion: "V1_READONLY" });
       expect(v1.contractVersion).to.equal("V1_READONLY");

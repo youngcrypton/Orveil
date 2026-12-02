@@ -10,8 +10,8 @@
   "scripts": {
     "compile": "hardhat compile",
     "build": "hardhat compile && tsc --noEmit",
-    "test": "hardhat test test/integration/LocalAcceptance.test.ts test/integration/V2EndToEnd.test.ts test/unit/BatchEncoding.test.ts test/unit/BatchSequencer.test.ts test/unit/CbomAudit.test.ts test/unit/DeploymentGuards.test.ts test/unit/FuzzChaosEngine.test.ts test/unit/GasCapacityBenchmark.test.ts test/unit/KemRegistryVerification.test.ts test/unit/MatchingEngine.test.ts test/unit/McpServer.test.ts test/unit/OffchainPipeline.test.ts test/unit/OrderSealing.test.ts test/unit/OreVeilSettler.test.ts test/unit/SafetyGuards.test.ts test/unit/ScopedEvmWindow.test.ts test/unit/Stage6CustodyAccounting.test.ts test/unit/Stage6CustodySafety.test.ts test/unit/Stage6DepositIngestion.test.ts test/unit/Watchtower.test.ts test/unit/WatchtowerAutoChallenge.test.ts test/unit/WatchtowerHardening.test.ts test/unit/WorkshopExtensions.test.ts",
-    "test:operator": "hardhat test test/unit/PreflightCheck.test.ts test/unit/WithdrawalTreePipeline.test.ts",
+    "test": "hardhat test test/integration/LocalAcceptance.test.ts test/integration/LocalFiveBatchValidation.test.ts test/integration/V2EndToEnd.test.ts test/unit/BatchEncoding.test.ts test/unit/BatchSequencer.test.ts test/unit/CbomAudit.test.ts test/unit/DeploymentGuards.test.ts test/unit/FuzzChaosEngine.test.ts test/unit/GasCapacityBenchmark.test.ts test/unit/KemRegistryVerification.test.ts test/unit/MatchingEngine.test.ts test/unit/McpServer.test.ts test/unit/OffchainPipeline.test.ts test/unit/OrderSealing.test.ts test/unit/OreVeilSettler.test.ts test/unit/SafetyGuards.test.ts test/unit/ScopedEvmWindow.test.ts test/unit/Stage6CustodyAccounting.test.ts test/unit/Stage6CustodySafety.test.ts test/unit/Stage6DepositIngestion.test.ts test/unit/UiServer.test.ts test/unit/Watchtower.test.ts test/unit/WatchtowerAutoChallenge.test.ts test/unit/WatchtowerBoundedSync.test.ts test/unit/WatchtowerHardening.test.ts test/unit/WorkshopExtensions.test.ts",
+    "test:operator": "hardhat test test/unit/PreflightCheck.test.ts test/unit/WithdrawalTreePipeline.test.ts test/unit/DryRunSimulation.test.ts test/unit/Batch2Simulation.test.ts test/unit/Batch2Orchestrator.test.ts",
     "test:all": "hardhat test",
     "test:unit": "hardhat test test/unit/OreVeilSettler.test.ts test/unit/BatchEncoding.test.ts test/unit/KemRegistryVerification.test.ts test/unit/OrderSealing.test.ts test/unit/BatchSequencer.test.ts test/unit/MatchingEngine.test.ts test/unit/FuzzChaosEngine.test.ts test/unit/OffchainPipeline.test.ts test/unit/SafetyGuards.test.ts test/unit/DryRunSimulation.test.ts",
     "test:mock-integration": "hardhat test test/unit/OreVeilSettler.test.ts test/unit/BatchSequencer.test.ts test/unit/MatchingEngine.test.ts test/unit/OffchainPipeline.test.ts",
@@ -31,11 +31,19 @@
     "audit:cbom": "ts-node scripts/generate-cbom.ts",
     "mcp:server": "ts-node mcp/oreveil-server.ts",
     "watchtower": "ts-node --files watchtower/watcher.ts",
+    "watchtower:daemon": "ts-node --files watchtower/watcher.ts",
     "watchtower:once": "ts-node --files watchtower/watcher.ts --once",
+    "watchtower:health": "ts-node --files watchtower/watcher.ts --health",
     "test:fuzz": "hardhat test test/unit/FuzzChaosEngine.test.ts",
     "stress:deposit": "ts-node scripts/stress-deposit.ts",
     "stress:batch3": "ts-node scripts/stress-batch3.ts",
-    "stress:withdraw": "ts-node scripts/stress-withdrawal.ts"
+    "stress:withdraw": "ts-node scripts/stress-withdrawal.ts",
+    "batch2:orchestrate": "ts-node --files scripts/orchestrate-batch2.ts",
+    "deploy:local": "hardhat run scripts/deploy-local.ts",
+    "ui": "ts-node --files ui/server.ts",
+    "local:batches1to5": "hardhat test test/integration/LocalFiveBatchValidation.test.ts",
+    "verify:jury": "npm run build && npm run local:batches1to5 && npm run verify:receipt:offline && npm test",
+    "verify:diana:readonly": "npm run verify:v2 && npm run verify:receipt"
   },
   "keywords": [
     "qorechain",

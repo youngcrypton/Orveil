@@ -1,0 +1,55 @@
+/* OreVeil Reconciled Design Constitution Tokens (derived from assets/brand/oreveil-logo-only.jpg & ui/style.md) */
+
+:root {
+  /* Obsidian Surfaces & Deep Violet Depth */
+  --bg-primary: #080511;
+  --bg-secondary: #0D0A16;
+  --surface-main: #120F1D;
+  --surface-elevated: #181326;
+  --violet-deep: #180A33;
+
+  /* Metallic Silver Neutrals & Reflective Highlights */
+  --text-primary: #F8FAFC;
+  --text-secondary: #E7E5EA;
+  --text-muted: #A19EA7;
+  --border-subtle: #2B2738;
+  --border-strong: #76737E;
+  --silver-edge: #5F5D65;
+
+  /* Crystal Violet & Luminous Star Lavender Accents */
+  --accent-primary: #7C3AED;
+  --accent-hover: #6D28D9;
+  --focus-ring: #B28FD7;
+  --accent-text: #CDB8FD;
+  --lavender-core: #ECDFFD;
+
+  /* Semantic Status Indicators */
+  --status-success: #10B981;
+  --status-success-text: #34D399;
+  --status-warning: #F59E0B;
+  --status-warning-text: #FBBF24;
+  --status-error: #EF4444;
+  --status-error-text: #F87171;
+
+  /* Shadcn UI Semantic Mappings */
+  --background: #080511;
+  --foreground: #F8FAFC;
+  --card: #120F1D;
+  --card-foreground: #F8FAFC;
+  --popover: #181326;
+  --popover-foreground: #F8FAFC;
+  --primary: #7C3AED;
+  --primary-foreground: #F8FAFC;
+  --secondary: #0D0A16;
+  --secondary-foreground: #E7E5EA;
+  --muted: #0D0A16;
+  --muted-foreground: #A19EA7;
+  --accent: #181326;
+  --accent-foreground: #F8FAFC;
+  --destructive: #EF4444;
+  --destructive-foreground: #F8FAFC;
+  --border: #2B2738;
+  --input: #76737E;
+  --ring: #B28FD7;
+  --radius: 0.5rem;
+}

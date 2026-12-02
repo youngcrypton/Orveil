@@ -51,7 +51,10 @@ export interface PreflightOptions {
 
 export const DEFAULT_DIANA_RPC = "https://evm-testnet.qore.host";
 export const DEFAULT_CHAIN_ID = 9800;
-export const DEFAULT_SETTLER_ADDRESS = "0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44";
+/** Historical V1 Settler address retained for read-only/legacy checks. */
+export const ARCHIVED_V1_SETTLER_ADDRESS = "0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44";
+/** Active Diana V2 deployment checked by default. */
+export const DEFAULT_SETTLER_ADDRESS = "0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0";
 export const DEFAULT_DEPLOYER_ADDRESS = "0x7DE7d6CC73002f44A76334392555C9A4dDc0B561";
 export const DEFAULT_MIN_BALANCE_QOR = 5_000_000_000_000_000_000n; // 5 QOR (5 * 10^18 wei)
 export const DEFAULT_MIN_BLOCK_NUMBER = 10_390_000;

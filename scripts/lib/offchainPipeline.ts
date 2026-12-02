@@ -83,8 +83,11 @@ export interface OffchainPipelineOptions {
   initialLedger?: AccountLedger;
 }
 
-export const DEFAULT_SETTLER_ADDRESS = "0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44";
+/** Archived deployment. Pass explicitly only when validating historical V1 artefacts. */
+export const ARCHIVED_V1_SETTLER_ADDRESS = "0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44";
 export const DEFAULT_SETTLER_V2_ADDRESS = "0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0";
+/** Active Diana V2 deployment used by new off-chain batches. */
+export const DEFAULT_SETTLER_ADDRESS = DEFAULT_SETTLER_V2_ADDRESS;
 export const DEFAULT_V2_FEE_VAULT = "0x7DE7d6CC73002f44A76334392555C9A4dDc0B561";
 
 /**
@@ -430,7 +433,7 @@ export class OffchainRollupPipeline {
       }
 
       const isHistoricalV1 =
-        effectiveSettler.toLowerCase() === DEFAULT_SETTLER_ADDRESS.toLowerCase();
+        effectiveSettler.toLowerCase() === ARCHIVED_V1_SETTLER_ADDRESS.toLowerCase();
       const effectiveFeeVault =
         config.feeVault ??
         (effectiveSettler.toLowerCase() === DEFAULT_SETTLER_V2_ADDRESS.toLowerCase()
@@ -438,7 +441,7 @@ export class OffchainRollupPipeline {
           : undefined);
 
       let effectiveDepositCutoff = config.depositCutoff;
-      if (!effectiveDepositCutoff && !isHistoricalV1 && config.provider) {
+      if (!effectiveDepositCutoff && !isHistoricalV1 && config.provider && typeof config.provider.getBlock === "function") {
         const cutoffBlock = await config.provider.getBlock(Number(trustedBlockBig));
         if (cutoffBlock?.hash) {
           effectiveDepositCutoff = {

@@ -30,7 +30,10 @@ export interface L2MlDsa44Account {
 
 export const PROTOCOL_VERSION = "OREVEIL_FBA_V1" as const;
 export const DEFAULT_CHAIN_ID = 9800;
-export const DEFAULT_SETTLER_ADDRESS = "0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44";
+/** Archived deployment. Pass explicitly only when validating historical V1 artefacts. */
+export const ARCHIVED_V1_SETTLER_ADDRESS = "0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44";
+/** Active Diana V2 deployment used by new order domains and envelopes. */
+export const DEFAULT_SETTLER_ADDRESS = "0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0";
 export const PQC_STATUS_PRECOMPILE_ADDRESS = "0x0000000000000000000000000000000000000a02";
 
 // QoreChain Native PQC & KEM Protocols

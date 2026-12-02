@@ -80,16 +80,39 @@ export interface CometCommitSignature {
   signature: string | null;
 }
 
+export interface CometBftHeaderVersion {
+  block: string | number;
+  app?: string | number;
+}
+
+export interface CometBftBlockId {
+  hash: string;
+  parts: {
+    total: number;
+    hash: string;
+  };
+}
+
+export interface CometBftHeader {
+  version: CometBftHeaderVersion;
+  chain_id: string;
+  height: string;
+  time: string;
+  last_block_id: CometBftBlockId;
+  last_commit_hash: string;
+  data_hash: string;
+  validators_hash: string;
+  next_validators_hash: string;
+  consensus_hash: string;
+  app_hash: string;
+  last_results_hash: string;
+  evidence_hash: string;
+  proposer_address: string;
+}
+
 export interface CometSignedCommitResponse {
   signed_header: {
-    header: {
-      chain_id: string;
-      height: string;
-      time: string;
-      validators_hash: string;
-      next_validators_hash: string;
-      app_hash: string;
-    };
+    header: CometBftHeader;
     commit: {
       height: string;
       round: number;
@@ -260,39 +283,193 @@ export function parseCometTimestampMs(iso: string): {
 }
 
 /**
- * CometBFT RFC-6962 SimpleHashFromByteSlices:
+ * CometBFT RFC-6962 HashFromByteSlices:
  * - [] -> SHA256("")
- * - leaf(x) -> SHA256(0x00 || x)
- * - inner(l, r) -> SHA256(0x01 || l || r)
- * Odd trailing nodes are promoted unchanged to the next tree level.
+ * - [x] -> SHA256(0x00 || x)
+ * - n > 1 -> split at k = largest power of 2 < n; SHA256(0x01 || hash(items[:k]) || hash(items[k:]))
  */
 export function simpleHashFromByteSlices(slices: Buffer[]): Buffer {
   if (slices.length === 0) {
     return Buffer.from(EMPTY_MERKLE_HASH);
   }
-  let nodes: Buffer[] = slices.map((leaf) =>
-    crypto
+  if (slices.length === 1) {
+    return crypto
       .createHash("sha256")
-      .update(Buffer.concat([Buffer.from([0x00]), leaf]))
-      .digest()
-  );
-  while (nodes.length > 1) {
-    const next: Buffer[] = [];
-    for (let i = 0; i < nodes.length; i += 2) {
-      if (i + 1 < nodes.length) {
-        next.push(
-          crypto
-            .createHash("sha256")
-            .update(Buffer.concat([Buffer.from([0x01]), nodes[i], nodes[i + 1]]))
-            .digest()
-        );
-      } else {
-        next.push(nodes[i]);
-      }
-    }
-    nodes = next;
+      .update(Buffer.concat([Buffer.from([0x00]), slices[0]]))
+      .digest();
   }
-  return nodes[0];
+  let k = 1;
+  while (k * 2 < slices.length) {
+    k *= 2;
+  }
+  const left = simpleHashFromByteSlices(slices.slice(0, k));
+  const right = simpleHashFromByteSlices(slices.slice(k));
+  return crypto
+    .createHash("sha256")
+    .update(Buffer.concat([Buffer.from([0x01]), left, right]))
+    .digest();
+}
+
+function parseNonEmptyFixedHexBytes(
+  value: unknown,
+  byteLength: number,
+  label: string,
+  allowEmpty = false
+): Buffer {
+  if (typeof value !== "string") {
+    throw new Error(`Missing canonical CometBFT header field: ${label}`);
+  }
+  const clean = value.startsWith("0x") || value.startsWith("0X") ? value.slice(2) : value;
+  if (clean.length === 0 && allowEmpty) {
+    return Buffer.alloc(0);
+  }
+  const expectedHexLen = byteLength * 2;
+  if (clean.length !== expectedHexLen || !/^[0-9a-fA-F]+$/.test(clean)) {
+    throw new Error(
+      `Invalid CometBFT header field ${label}: expected ${byteLength}-byte hex, got "${value}"`
+    );
+  }
+  return Buffer.from(clean, "hex");
+}
+
+const UINT32_MAX = 0xffff_ffffn;
+
+function parseNonNegativeUintField(value: unknown, label: string, defaultZero = false): bigint {
+  if (value === undefined || value === null || value === "") {
+    if (defaultZero) return 0n;
+    throw new Error(`Missing canonical CometBFT header field: ${label}`);
+  }
+  const s = typeof value === "number" ? String(value) : typeof value === "string" ? value.trim() : "";
+  if (!/^\d+$/.test(s)) {
+    throw new Error(`Invalid integer for CometBFT header field ${label}: "${String(value)}"`);
+  }
+  return BigInt(s);
+}
+
+function parseUint32Field(value: unknown, label: string): bigint {
+  const parsed = parseNonNegativeUintField(value, label, false);
+  if (parsed > UINT32_MAX) {
+    throw new Error(`Out-of-range uint32 for CometBFT field ${label}: ${parsed.toString()}`);
+  }
+  return parsed;
+}
+
+/**
+ * Computes canonical CometBFT v0.38 Header.Hash(header) as a lowercase 0x-prefixed 32-byte hex digest.
+ * Encodes all 14 header fields via CometBFT proto3 / gogoproto cdcEncode wrappers and RFC-6962 HashFromByteSlices.
+ */
+export function computeCometBftHeaderHash(header: CometBftHeader): string {
+  if (!header || typeof header !== "object") {
+    throw new Error("Malformed CometBFT header: expected object");
+  }
+  if (!header.version || typeof header.version !== "object") {
+    throw new Error("Missing canonical CometBFT header field: version");
+  }
+  const versionBlock = parseNonNegativeUintField(header.version.block, "version.block", false);
+  const versionApp = parseNonNegativeUintField(header.version.app, "version.app", true);
+  if (typeof header.chain_id !== "string" || header.chain_id.length === 0) {
+    throw new Error("Missing canonical CometBFT header field: chain_id");
+  }
+  const heightBn = parseNonNegativeUintField(header.height, "height", false);
+  if (heightBn <= 0n) {
+    throw new Error(`Invalid CometBFT header height: ${header.height}`);
+  }
+  const parsedTime = parseCometTimestampMs(header.time);
+  if (parsedTime.secs < 0n || parsedTime.nanos < 0n || parsedTime.nanos >= 1_000_000_000n) {
+    throw new Error(`Out-of-range CometBFT header timestamp: ${header.time}`);
+  }
+
+  if (!header.last_block_id || typeof header.last_block_id !== "object") {
+    throw new Error("Missing canonical CometBFT header field: last_block_id");
+  }
+  const lastBlockHashBuf = parseNonEmptyFixedHexBytes(
+    header.last_block_id.hash,
+    32,
+    "last_block_id.hash",
+    true
+  );
+  if (!header.last_block_id.parts || typeof header.last_block_id.parts !== "object") {
+    throw new Error("Missing canonical CometBFT header field: last_block_id.parts");
+  }
+  const lastPartsTotal = parseUint32Field(
+    header.last_block_id.parts.total,
+    "last_block_id.parts.total"
+  );
+  const lastPartsHashBuf = parseNonEmptyFixedHexBytes(
+    header.last_block_id.parts.hash,
+    32,
+    "last_block_id.parts.hash",
+    lastPartsTotal === 0n && lastBlockHashBuf.length === 0
+  );
+  if ((lastBlockHashBuf.length === 0) !== (lastPartsHashBuf.length === 0)) {
+    throw new Error("Inconsistent CometBFT header last_block_id hash and parts");
+  }
+
+  const lastCommitHashBuf = parseNonEmptyFixedHexBytes(
+    header.last_commit_hash,
+    32,
+    "last_commit_hash",
+    heightBn === 1n
+  );
+  const dataHashBuf = parseNonEmptyFixedHexBytes(header.data_hash, 32, "data_hash", true);
+  const validatorsHashBuf = parseNonEmptyFixedHexBytes(header.validators_hash, 32, "validators_hash", false);
+  const nextValidatorsHashBuf = parseNonEmptyFixedHexBytes(
+    header.next_validators_hash,
+    32,
+    "next_validators_hash",
+    false
+  );
+  const consensusHashBuf = parseNonEmptyFixedHexBytes(header.consensus_hash, 32, "consensus_hash", false);
+  const appHashBuf = parseNonEmptyFixedHexBytes(header.app_hash, 32, "app_hash", false);
+  const lastResultsHashBuf = parseNonEmptyFixedHexBytes(
+    header.last_results_hash,
+    32,
+    "last_results_hash",
+    true
+  );
+  const evidenceHashBuf = parseNonEmptyFixedHexBytes(header.evidence_hash, 32, "evidence_hash", true);
+  const proposerAddressBuf = parseNonEmptyFixedHexBytes(
+    header.proposer_address,
+    20,
+    "proposer_address",
+    false
+  );
+
+  const versionBytes = Buffer.concat([
+    encodeProtoVarintField(1, versionBlock),
+    encodeProtoVarintField(2, versionApp)
+  ]);
+  const partSetHeaderBytes = Buffer.concat([
+    encodeProtoVarintField(1, lastPartsTotal),
+    encodeProtoBytesField(2, lastPartsHashBuf)
+  ]);
+  const lastBlockIdBytes = Buffer.concat([
+    encodeProtoBytesField(1, lastBlockHashBuf),
+    encodeProtoBytesField(2, partSetHeaderBytes)
+  ]);
+  const timeBytes = Buffer.concat([
+    encodeProtoVarintField(1, parsedTime.secs),
+    encodeProtoVarintField(2, parsedTime.nanos)
+  ]);
+
+  const slices: Buffer[] = [
+    versionBytes,
+    encodeProtoBytesField(1, Buffer.from(header.chain_id, "utf8")),
+    encodeProtoVarintField(1, heightBn),
+    timeBytes,
+    lastBlockIdBytes,
+    encodeProtoBytesField(1, lastCommitHashBuf),
+    encodeProtoBytesField(1, dataHashBuf),
+    encodeProtoBytesField(1, validatorsHashBuf),
+    encodeProtoBytesField(1, nextValidatorsHashBuf),
+    encodeProtoBytesField(1, consensusHashBuf),
+    encodeProtoBytesField(1, appHashBuf),
+    encodeProtoBytesField(1, lastResultsHashBuf),
+    encodeProtoBytesField(1, evidenceHashBuf),
+    encodeProtoBytesField(1, proposerAddressBuf)
+  ];
+
+  return "0x" + simpleHashFromByteSlices(slices).toString("hex").toLowerCase();
 }
 
 /**
@@ -460,8 +637,9 @@ export function encodeCanonicalVoteSignBytes(params: {
   partsHashHex: string;
   timestampIso: string;
 }): Buffer {
+  const validatedPartsTotal = parseUint32Field(params.partsTotal, "vote.block_id.parts.total");
   const partSet = Buffer.concat([
-    encodeProtoVarintField(1, params.partsTotal),
+    encodeProtoVarintField(1, validatedPartsTotal),
     encodeProtoBytesField(2, Buffer.from(params.partsHashHex, "hex"))
   ]);
   const canonicalBlockId = Buffer.concat([
@@ -600,6 +778,34 @@ export function verifyCometBftCommitQuorum(
       `CometBFT header/commit height mismatch: header=${header.height}, commit=${commit.height}`
     );
   }
+  if (!commit.block_id.parts || typeof commit.block_id.parts !== "object") {
+    throw new FinalityVerificationError(
+      "FINALITY_UNVERIFIED_DEGRADED",
+      `Malformed CometBFT commit.block_id.parts at #${commitHeight}`
+    );
+  }
+  try {
+    parseUint32Field(commit.block_id.parts.total, "commit.block_id.parts.total");
+    parseNonEmptyFixedHexBytes(commit.block_id.parts.hash, 32, "commit.block_id.parts.hash", false);
+  } catch (err) {
+    throw new FinalityVerificationError(
+      "FINALITY_UNVERIFIED_DEGRADED",
+      `Malformed CometBFT commit.block_id.parts at #${commitHeight}: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  for (const sig of commit.signatures) {
+    if (
+      typeof sig?.block_id_flag !== "number" ||
+      !Number.isInteger(sig.block_id_flag) ||
+      sig.block_id_flag < 0 ||
+      sig.block_id_flag > 3
+    ) {
+      throw new FinalityVerificationError(
+        "FINALITY_UNVERIFIED_DEGRADED",
+        `Invalid CometBFT commit block_id_flag (${String(sig?.block_id_flag)}) at #${commitHeight}`
+      );
+    }
+  }
 
   let timeMs: number;
   try {
@@ -641,6 +847,23 @@ export function verifyCometBftCommitQuorum(
     throw new FinalityVerificationError(
       "DEPOSIT_REORG_HALTED",
       `CometBFT validators_hash authentication failed at #${commitHeight}: header=${headerValidatorsHash0x}, computed=${authVals.validatorsHash0x}`
+    );
+  }
+
+  // Bind all 14 canonical CometBFT Header fields to signed commit.block_id.hash
+  let computedHeaderHash0x: string;
+  try {
+    computedHeaderHash0x = computeCometBftHeaderHash(header);
+  } catch (err) {
+    throw new FinalityVerificationError(
+      "FINALITY_UNVERIFIED_DEGRADED",
+      `Incomplete or malformed CometBFT header at #${commitHeight}: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  if (computedHeaderHash0x !== cometBlockHash0x) {
+    throw new FinalityVerificationError(
+      "DEPOSIT_REORG_HALTED",
+      `CometBFT Header.Hash mismatch at #${commitHeight}: computed=${computedHeaderHash0x}, commit.block_id.hash=${cometBlockHash0x}`
     );
   }
 
@@ -910,12 +1133,23 @@ export class CosmosRestCometBftClient implements CometBftClient {
     const blkJson = (await blkRes.json()) as {
       block?: {
         header?: {
+          version?: { block?: string | number; app?: string | number };
           chain_id: string;
           height: string;
           time: string;
+          last_block_id?: {
+            hash?: string;
+            part_set_header?: { total?: number; hash?: string };
+          };
+          last_commit_hash?: string;
+          data_hash?: string;
           validators_hash: string;
           next_validators_hash: string;
+          consensus_hash?: string;
           app_hash: string;
+          last_results_hash?: string;
+          evidence_hash?: string;
+          proposer_address?: string;
         };
       };
     };
@@ -939,19 +1173,50 @@ export class CosmosRestCometBftClient implements CometBftClient {
     };
     const hdr = blkJson.block?.header;
     const lc = nextJson.sdk_block?.last_commit;
-    if (!hdr || !lc || !lc.block_id?.hash || !lc.block_id.part_set_header || !Array.isArray(lc.signatures)) {
+    if (
+      !hdr ||
+      !hdr.version ||
+      hdr.version.block === undefined ||
+      hdr.version.block === null ||
+      String(hdr.version.block).trim() === "" ||
+      !hdr.chain_id ||
+      !hdr.height ||
+      !hdr.time ||
+      !lc ||
+      !lc.block_id?.hash ||
+      !lc.block_id.part_set_header ||
+      !Array.isArray(lc.signatures)
+    ) {
       return null;
     }
-    const b64ToUpperHex = (b64: string) => Buffer.from(b64, "base64").toString("hex").toUpperCase();
+    const b64ToUpperHex = (b64?: string) =>
+      b64 ? Buffer.from(b64, "base64").toString("hex").toUpperCase() : "";
     return {
       signed_header: {
         header: {
+          version: {
+            block: String(hdr.version.block),
+            app: hdr.version.app !== undefined && hdr.version.app !== null ? String(hdr.version.app) : "0"
+          },
           chain_id: hdr.chain_id,
           height: hdr.height,
           time: hdr.time,
+          last_block_id: {
+            hash: b64ToUpperHex(hdr.last_block_id?.hash),
+            parts: {
+              total: Number(hdr.last_block_id?.part_set_header?.total ?? 0),
+              hash: b64ToUpperHex(hdr.last_block_id?.part_set_header?.hash)
+            }
+          },
+          last_commit_hash: b64ToUpperHex(hdr.last_commit_hash),
+          data_hash: b64ToUpperHex(hdr.data_hash),
           validators_hash: b64ToUpperHex(hdr.validators_hash),
           next_validators_hash: b64ToUpperHex(hdr.next_validators_hash),
-          app_hash: b64ToUpperHex(hdr.app_hash)
+          consensus_hash: b64ToUpperHex(hdr.consensus_hash),
+          app_hash: b64ToUpperHex(hdr.app_hash),
+          last_results_hash: b64ToUpperHex(hdr.last_results_hash),
+          evidence_hash: b64ToUpperHex(hdr.evidence_hash),
+          proposer_address: b64ToUpperHex(hdr.proposer_address)
         },
         commit: {
           height: lc.height,

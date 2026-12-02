@@ -24,7 +24,7 @@ export const DIANA_CHAIN_ID = 9800;
 export const DIANA_COSMOS_REST = process.env.DIANA_COSMOS_REST || "https://api-testnet.qore.host";
 export const SETTLER_V1_ADDRESS = "0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44";
 export const SETTLER_V2_ADDRESS = "0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0";
-export const SETTLER_CONTRACT_ADDRESS = SETTLER_V1_ADDRESS;
+export const SETTLER_CONTRACT_ADDRESS = SETTLER_V2_ADDRESS;
 export const PQC_PRECOMPILE_ADDRESS = "0x0000000000000000000000000000000000000a01";
 export const PQC_STATUS_PRECOMPILE_ADDRESS = "0x0000000000000000000000000000000000000a02";
 
@@ -50,7 +50,10 @@ export function resolveMcpSettlerTarget(opts?: {
   contractVersion?: McpContractVersion;
   settlerAddress?: string;
 }): { contractVersion: McpContractVersion; settlerAddress: string; abi: string[] } {
-  const rawVer = opts?.contractVersion ?? (process.env.OREVEIL_CONTRACT_VERSION as McpContractVersion | undefined);
+  const rawVer =
+    opts?.contractVersion ??
+    (process.env.OREVEIL_CONTRACT_VERSION as McpContractVersion | undefined) ??
+    "V2_ACTIVE";
   if (rawVer !== undefined && rawVer !== "V1_READONLY" && rawVer !== "V2_ACTIVE") {
     throw new Error(`resolveMcpSettlerTarget: unsupported contractVersion "${String(rawVer)}"`);
   }
@@ -68,6 +71,13 @@ export function resolveMcpSettlerTarget(opts?: {
       contractVersion: inferred,
       settlerAddress: addr,
       abi: inferred === "V2_ACTIVE" ? SETTLER_V2_ABI : SETTLER_MINIMAL_ABI
+    };
+  }
+  if (rawVer === "V1_READONLY") {
+    return {
+      contractVersion: "V1_READONLY",
+      settlerAddress: SETTLER_V1_ADDRESS,
+      abi: SETTLER_MINIMAL_ABI
     };
   }
   if (rawVer === "V2_ACTIVE") {
@@ -92,11 +102,7 @@ export function resolveMcpSettlerTarget(opts?: {
     }
     return { contractVersion: "V2_ACTIVE", settlerAddress: ethers.getAddress(resolvedV2), abi: SETTLER_V2_ABI };
   }
-  return {
-    contractVersion: "V1_READONLY",
-    settlerAddress: SETTLER_V1_ADDRESS,
-    abi: SETTLER_MINIMAL_ABI
-  };
+  throw new Error("resolveMcpSettlerTarget: no target could be resolved");
 }
 
 // ============================================================================

@@ -461,20 +461,26 @@ describe("OreVeil V2: Deployment Guards & Post-Deployment Verification", functio
       expect(plan.allowedTargets).to.deep.equal([]);
 
       // Real CLI execution path: default invocation must run dry-run without signing/broadcasting
-      const tsNodeBin = process.platform === "win32" ? "npx.cmd" : "npx";
-      const dryRunProc = spawnSync(tsNodeBin, ["ts-node", "scripts/reopen-evm-window.ts"], {
-        cwd: process.cwd(),
-        encoding: "utf8",
-        shell: process.platform === "win32"
-      });
+      const tsNodeEntry = require.resolve("ts-node/dist/bin.js");
+      const dryRunProc = spawnSync(
+        process.execPath,
+        [tsNodeEntry, "--transpile-only", "scripts/reopen-evm-window.ts"],
+        {
+          cwd: process.cwd(),
+          encoding: "utf8"
+        }
+      );
       expect(dryRunProc.status).to.equal(0);
       expect(dryRunProc.stdout).to.include("DRY-RUN COMPLETE (SIMULATED ONLY — NO SIGNER INITIALIZED, NO TRANSACTION SIGNED OR BROADCAST)");
 
-      const badFlagProc = spawnSync(tsNodeBin, ["ts-node", "scripts/reopen-evm-window.ts", "--unknown"], {
-        cwd: process.cwd(),
-        encoding: "utf8",
-        shell: process.platform === "win32"
-      });
+      const badFlagProc = spawnSync(
+        process.execPath,
+        [tsNodeEntry, "--transpile-only", "scripts/reopen-evm-window.ts", "--unknown"],
+        {
+          cwd: process.cwd(),
+          encoding: "utf8"
+        }
+      );
       expect(badFlagProc.status).to.not.equal(0);
       expect(badFlagProc.stderr + badFlagProc.stdout).to.include("Invalid argument");
     });

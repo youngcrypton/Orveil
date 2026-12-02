@@ -45,12 +45,13 @@ This document records cryptographically verifiable transaction receipts, block n
 
 ### 1.3 Live Watchtower, Portable Receipt & Cosmos PQC Registry Proofs
 
-- **Independent Live Watchtower Audit (`#10862490 .. #10863250`):**
-  - Pinned two-source verified CometBFT checkpoint (`deployments/comet-checkpoint.json`) + 760-block `parentHash` chain + EVM receipt MPT proofs + SQLite reconstruction:
-  - `depositsIngested: 1`, `batchesVerified: 1`, `withdrawalsExecuted: 1`, `latestVerifiedBatchId: 1`, `latestVerifiedStateRoot: 0x54cd92d56bfdcddc1d225dfbe20026368ca47d92ba91ac4a7ba49388f926e41e`, **`integrityStatus: "HEALTHY_AND_VERIFIED"`**, `divergentBatches: []`, `continuity.valid: true`.
+- **Live Watchtower V2 Daemon (`deployments/watchtower-v2.db`, CometBFT `Header.Hash()` + EIP-7702 MPT + Architecture A+):**
+  - Pinned two-source verified CometBFT checkpoint (`deployments/comet-checkpoint.json`) + unbroken `parentHash` chain + EVM `transactionsRoot` / `receiptsRoot` MPT proofs (including EIP-7702 Type `0x04` verification at live Diana block `#11018446`) + independent SQLite v2 custody replay:
+  - Verified read-only preflight (`npm run batch2:orchestrate -- --check-only`, `2026-12-02`): `status: "VERIFIED_PROTOCOL_ACTIVITY_CATCHING_UP"`, `integrityStatus: "HEALTHY_AND_VERIFIED"`, `onchainBatchId: 1`, `wtBatchId: 1`, `latestProtocolActivity: #10862739`, `cursor: #11143535` (Diana tip `#11170653`, catching up through empty historical blocks), `0` gaps, `0` parent-hash breaks, `0` non-V2 blocks, `0` fraud alerts.
+  - Verified Batch `#1` state parity: `depositsIngested: 1`, `batchesVerified: 1`, `withdrawalsExecuted: 1`, `latestVerifiedBatchId: 1`, `latestVerifiedStateRoot: 0x54cd92d56bfdcddc1d225dfbe20026368ca47d92ba91ac4a7ba49388f926e41e`.
 - **Portable Settlement Receipt (`oreveil-settlement-receipt-v1`, Batch `#1`):**
   - Artifact: [`deployments/receipt-v2-batch1.json`](deployments/receipt-v2-batch1.json) built directly from live Diana V2 Batch `#1` (`0x5b691f9e...`) & Withdrawal (`0x142b21df...`).
-  - Reproducible via `npm run verify:receipt:offline` (**`4/4 [PASS]`**) and `npm run verify:receipt` (**`9/9 [PASS]`** against live Diana RPC).
+  - Reproducible via `npm run verify:receipt:offline` (**`5/5 [PASS]`**) and `npm run verify:receipt` (**`16/16 [PASS]`** against live Diana RPC snapshot `#11170175`).
 - **On-Chain ML-KEM-1024 Cosmos Registry (`#10372805`):**
   - Tx Hash: [`767C59413D80DA843CC11C2D81164267E0993625B93E70EAFF7D8BA21A4961B5`](https://explore.qore.network/tx/767C59413D80DA843CC11C2D81164267E0993625B93E70EAFF7D8BA21A4961B5)
   - Endpoint: `https://api-testnet.qore.host/qorechain/pqc/v1/kem/qor10hnadnrnqqh5ffmrxsuj24wf5nwupdtp0zw8kt` (`mlkem1024`, Algorithm ID `2`, `1,568`B public key, Keccak-256 `0x58b89cf2e09ab9defcab9a3576ad66612ebf99c3db9792073494fe3337623982`).
@@ -61,14 +62,19 @@ This document records cryptographically verifiable transaction receipts, block n
 
 ---
 
-## 2. Unified Verification Suite, CBOM & Dependency Audit (`VERIFIED BY TEST`)
+## 2. Unified Verification Suite, Local 5-Batch Proof, CBOM & Dependency Audit (`VERIFIED BY TEST`)
 
 - **Build & Typecheck:** `npm run build` (`npx hardhat compile && npx tsc --noEmit`) — **Exit `0`** (0 warnings/errors).
 - **Canonical Fresh-Clone V2 Test Suite (`npm test`):**
-  - Executes all **23 fresh-clone-safe V2 unit & integration suites** with zero `.env` or private keys required:
-    `LocalAcceptance`, `V2EndToEnd`, `BatchEncoding`, `BatchSequencer`, `CbomAudit`, `DeploymentGuards`, `FuzzChaosEngine`, `GasCapacityBenchmark`, `KemRegistryVerification`, `MatchingEngine`, `McpServer`, `OffchainPipeline`, `OrderSealing`, `OreVeilSettler`, `SafetyGuards`, `ScopedEvmWindow`, `Stage6CustodyAccounting`, `Stage6CustodySafety`, `Stage6DepositIngestion`, `Watchtower`, `WatchtowerAutoChallenge`, `WatchtowerHardening`, `WorkshopExtensions`.
-  - **Verified Result:** **432 passing, 0 pending, 0 failing** (exit code `0`).
-  - *(Operator-local-key suites `PreflightCheck.test.ts` & `WithdrawalTreePipeline.test.ts` are isolated under `npm run test:operator`; legacy V1 live suites remain under `npm run test:live`.)*
+  - Executes all **26 fresh-clone-safe V2 unit & integration suites** with zero `.env` or private keys required:
+    `LocalAcceptance`, `LocalFiveBatchValidation`, `V2EndToEnd`, `BatchEncoding`, `BatchSequencer`, `CbomAudit`, `DeploymentGuards`, `FuzzChaosEngine`, `GasCapacityBenchmark`, `KemRegistryVerification`, `MatchingEngine`, `McpServer`, `OffchainPipeline`, `OrderSealing`, `OreVeilSettler`, `SafetyGuards`, `ScopedEvmWindow`, `Stage6CustodyAccounting`, `Stage6CustodySafety`, `Stage6DepositIngestion`, `UiServer`, `Watchtower`, `WatchtowerAutoChallenge`, `WatchtowerBoundedSync`, `WatchtowerHardening`, `WorkshopExtensions`.
+  - **Verified Result:** **483 passing, 0 pending, 0 failing** (exit code `0`).
+- **Sequential Local Five-Batch Validation (`npm run local:batches1to5`, `test/integration/LocalFiveBatchValidation.test.ts`):**
+  - Exercises real sequential `Batches 1–5` through `OreVeilSettler.sol`, real ML-DSA-87 signing (`@qorechain/qoresign`), canonical V2 DA payloads, state-root chaining, deposits, withdrawals, Watchtower replay, challenge-window enforcement, duplicate-submission protection, and persisted-batch `--resume` recovery on Hardhat EVM (`chainId: 31337`).
+- **Operator & Live-RPC Dry-Run Suite (`npm run test:operator`):**
+  - Executes `PreflightCheck.test.ts`, `WithdrawalTreePipeline.test.ts`, `DryRunSimulation.test.ts` (20/20 against live Diana V2 `0x20451C81...`), `Batch2Simulation.test.ts` (6/6), and `Batch2Orchestrator.test.ts` (15/15 — including Stage 7.8A protocol-activity Watchtower readiness, Stage 7.8C wired `openWindowFn`, challenge-window wait, dynamic gas pricing, and persisted-batch resume).
+  - **Verified Result:** **73 passing, 0 pending, 0 failing** (exit code `0`).
+  - *(Live broadcast suites remain isolated under `npm run test:live`; `LiveBroadcast.test.ts` fails closed on `EXPIRED` scoped EVM windows as designed.)*
 - **Path B Workshop Extensions (`test/unit/WorkshopExtensions.test.ts`):**
   - Self-authenticating **ML-DSA-44** (`qledger-v1`, `1,312`B pk / `2,420`B sig, `deriveL2AddressFromMLDSA44` pubkey-to-trader spoof defense, `requirePqOrderAuth=true` strict rejection of classical ECDSA), **Canonical Pre-Batch L2 Order Inbox** (`sequencer/orderInbox.ts`), and **Portable Settlement Receipts** (`scripts/lib/settlementReceipt.ts` with decoded DA-to-withdrawal-proof cross-check).
 - **CycloneDX 1.6 CBOM Audit (`npm run audit:cbom`, `cbom.json`):**
@@ -108,8 +114,8 @@ Measured in `test/unit/GasCapacityBenchmark.test.ts` (local Hardhat EVM, 9800 co
 ## 5. Explicit Architectural Boundaries & Post-Hackathon Scope
 
 - **Path B Custom EVM vs. Native Cosmos `x/rdk`:** OreVeil anchors full DA (`daPayload`) via EVM calldata in `OreVeilSettler.sol` (`10.0 QOR` bond, `600s` challenge window, `3,600s` liveness timeout). Although `@qorechain/rdk` is listed in `package.json`, it is not imported or used; OreVeil does not claim Cosmos `x/rdk` native blob DA.
-- **Live V2 Multi-Asset FBA Trade Fills:** Live Batch `#1` exercised L1 deposit custody + ML-DSA-87 settlement + 7-field Merkle withdrawal (`marketsCount = 0`). Multi-asset ML-KEM-1024 + FBA trade matching is verified locally in Hardhat (`V2EndToEnd.test.ts`, `LocalAcceptance.test.ts`, `MatchingEngine.test.ts`) and via live Diana `staticCall` dry-runs (`live-demo-run.ts --v2 --mldsa-orders --dry-run`).
-- **Live Fraud Slashing & Multisig Governance:** On-chain fraud challenges (`challengeBatch` / `challengeStateTransition`) are verified locally in Hardhat (not broadcast on live Diana so as not to permanently halt the active V2 sequencer). `OREVEIL_AUTO_CHALLENGE` defaults to `false` (monitoring-only), and transferring `Ownable` admin control to a Diana PQC multisig is deferred post-hackathon.
+- **Live V2 Multi-Batch & FBA Trade Fill Scope:** Only **Batch `#1`** has been settled live on Diana Testnet (`marketsCount = 0`: L1 deposit custody + ML-DSA-87 settlement + 7-field Merkle withdrawal). Sequential `Batches 1–5` and multi-asset ML-KEM-1024 + FBA trade matching are verified locally in Hardhat (`LocalFiveBatchValidation.test.ts`, `V2EndToEnd.test.ts`, `LocalAcceptance.test.ts`, `MatchingEngine.test.ts`) and via read-only live Diana `staticCall` dry-runs (`DryRunSimulation.test.ts`, `batch2:orchestrate -- --check-only`). Live Diana execution of `Batches 2–6` remains **Planned** pending explicit human authorization to open a fresh scoped EVM window.
+- **Live Fraud Slashing, Independent Audit & Multisig Governance:** On-chain fraud challenges (`challengeBatch` / `challengeStateTransition`) are verified locally in Hardhat (not broadcast on live Diana so as not to permanently halt the active V2 sequencer). `OREVEIL_AUTO_CHALLENGE` defaults to `false` (monitoring-only). No independent third-party security audit or formal verification has been completed to date; independent security reviews, protocol standardisation, PQC multisig governance, and mainnet readiness are tracked under the **Long-Term Protocol Roadmap** in [`README.md`](README.md).
 - **Cryptographic & Trust Boundaries:** L1 batch settlement strictly requires **ML-DSA-87**; trader orders support **ML-DSA-44** (`qledger-v1`, enforceable via `requirePqOrderAuth: true`), **ML-DSA-87**, and backward-compatible EIP-712 **ECDSA** (classical). The off-chain sequencer is trusted for pre-batch confidentiality and clearing-price global optimality over encrypted orders; on-chain fraud proofs verify DA conservation, nonces, deposits, fees, quote arithmetic, state transitions (`<= 256` accounts), and withdrawal backing.
 
 ---

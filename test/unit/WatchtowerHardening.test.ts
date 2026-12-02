@@ -5,6 +5,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { DatabaseSync } from "node:sqlite";
 import {
   OreVeilWatchtower,
   buildWatchtowerCliConfig,
@@ -13,12 +14,14 @@ import {
 } from "../../watchtower/watcher";
 import {
   CometBftClient,
+  CometBftHeader,
   CometSignedCommitResponse,
   CometValidatorEntry,
   CosmosRestCometBftClient,
   HttpCometBftClient,
   EvmBlockHeader,
   authenticateCometValidatorSet,
+  computeCometBftHeaderHash,
   encodeCanonicalVoteSignBytes
 } from "../../sequencer/depositIngestor";
 import {
@@ -58,9 +61,32 @@ function createCometFixture(cosmosChainId: string, baseMs = Date.now() - 120_000
     }
   ];
   const auth = authenticateCometValidatorSet(validators);
-  const buildCommit = (height: number, blockHash0x: string): CometSignedCommitResponse => {
+  const makeHeader = (height: number): CometBftHeader => {
     const timeIso = new Date(baseMs + height * 500).toISOString();
-    const bHash = blockHash0x.replace(/^0x/, "").toUpperCase();
+    const prevHashNo0x = crypto.createHash("sha256").update(`prev-${height - 1}`).digest("hex").toUpperCase();
+    const prevParts = crypto.createHash("sha256").update(`pp-${height - 1}`).digest("hex").toUpperCase();
+    return {
+      version: { block: "11", app: "0" },
+      chain_id: cosmosChainId,
+      height: String(height),
+      time: timeIso,
+      last_block_id: { hash: prevHashNo0x, parts: { total: 1, hash: prevParts } },
+      last_commit_hash: crypto.createHash("sha256").update(`lc-${height}`).digest("hex").toUpperCase(),
+      data_hash: crypto.createHash("sha256").update(`data-${height}`).digest("hex").toUpperCase(),
+      validators_hash: auth.validatorsHashHexNo0x,
+      next_validators_hash: auth.validatorsHashHexNo0x,
+      consensus_hash: crypto.createHash("sha256").update(`cons-${cosmosChainId}`).digest("hex").toUpperCase(),
+      app_hash: "AA".repeat(32),
+      last_results_hash: crypto.createHash("sha256").update(`res-${height}`).digest("hex").toUpperCase(),
+      evidence_hash: crypto.createHash("sha256").digest("hex").toUpperCase(),
+      proposer_address: address
+    };
+  };
+  const blockHash = (height: number): string => computeCometBftHeaderHash(makeHeader(height));
+  const buildCommit = (height: number, blockHash0x?: string): CometSignedCommitResponse => {
+    const header = makeHeader(height);
+    const timeIso = header.time;
+    const bHash = (blockHash0x ?? computeCometBftHeaderHash(header)).replace(/^0x/, "").toUpperCase();
     const partsHash = crypto.createHash("sha256").update(`p-${height}`).digest("hex").toUpperCase();
     const signBytes = encodeCanonicalVoteSignBytes({
       chainId: cosmosChainId,
@@ -75,14 +101,7 @@ function createCometFixture(cosmosChainId: string, baseMs = Date.now() - 120_000
     return {
       canonical: true,
       signed_header: {
-        header: {
-          chain_id: cosmosChainId,
-          height: String(height),
-          time: timeIso,
-          validators_hash: auth.validatorsHashHexNo0x,
-          next_validators_hash: auth.validatorsHashHexNo0x,
-          app_hash: "AA".repeat(32)
-        },
+        header,
         commit: {
           height: String(height),
           round: 0,
@@ -92,7 +111,7 @@ function createCometFixture(cosmosChainId: string, baseMs = Date.now() - 120_000
       }
     };
   };
-  return { validators, validatorsHashHex: auth.validatorsHashHexNo0x, buildCommit };
+  return { validators, validatorsHashHex: auth.validatorsHashHexNo0x, blockHash, buildCommit };
 }
 
 describe("Team A Watchtower Hardening Regression Suite", function () {
@@ -112,7 +131,7 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
       0n,
       FEE_VAULT,
       undefined,
-      { blockNumber: 101n, blockHash: h32("blk-101") }
+      { blockNumber: 101n, blockHash: comet.blockHash(101) }
     );
 
     const depLog = SETTLER_EVENT_IFACE.encodeEventLog("Deposited", [
@@ -140,8 +159,8 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
     for (let bn = 100; bn <= 103; bn++) {
       blocks.set(bn, {
         number: bn,
-        hash: h32(`blk-${bn}`),
-        parentHash: h32(`blk-${bn - 1}`),
+        hash: comet.blockHash(bn),
+        parentHash: comet.blockHash(bn - 1),
         timestamp: 1700000000 + bn,
         stateRoot: "0x" + "aa".repeat(32)
       });
@@ -153,7 +172,7 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
         topics: depLog.topics,
         data: depLog.data,
         blockNumber: 101,
-        blockHash: h32("blk-101"),
+        blockHash: comet.blockHash(101),
         transactionHash: h32("tx-dep-101"),
         index: 0
       },
@@ -162,7 +181,7 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
         topics: batchLog.topics,
         data: batchLog.data,
         blockNumber: 102,
-        blockHash: h32("blk-102"),
+        blockHash: comet.blockHash(102),
         transactionHash: h32("tx-b1"),
         index: 0
       }
@@ -198,7 +217,7 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
       startBlock: 101,
       feeVault: FEE_VAULT,
       cometClient: {
-        getCommit: async (h) => comet.buildCommit(h, h32(`blk-${h}`)),
+        getCommit: async (h) => comet.buildCommit(h),
         getValidators: async () => comet.validators
       },
       cosmosChainId: COSMOS_CHAIN_ID,
@@ -207,9 +226,9 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
       trustedCheckpoint: {
         cosmosChainId: COSMOS_CHAIN_ID,
         trustedHeight: 100,
-        trustedBlockHash: h32("blk-100"),
+        trustedBlockHash: comet.blockHash(100),
         trustedValidatorsHash: "0x" + comet.validatorsHashHex.toLowerCase(),
-        signedHeader: comet.buildCommit(100, h32("blk-100")),
+        signedHeader: comet.buildCommit(100),
         validators: comet.validators
       }
     });
@@ -247,7 +266,7 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
       0n,
       FEE_VAULT,
       undefined,
-      { blockNumber: 101n, blockHash: h32("blk-101") }
+      { blockNumber: 101n, blockHash: comet.blockHash(101) }
     );
     const batchLog = SETTLER_EVENT_IFACE.encodeEventLog("BatchSettled", [
       1,
@@ -270,8 +289,8 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
     for (let bn = 100; bn <= 105; bn++) {
       blocks.set(bn, {
         number: bn,
-        hash: h32(`blk-${bn}`),
-        parentHash: h32(`blk-${bn - 1}`),
+        hash: comet.blockHash(bn),
+        parentHash: comet.blockHash(bn - 1),
         timestamp: 1700000000 + bn,
         stateRoot: "0x" + "aa".repeat(32)
       });
@@ -284,7 +303,7 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
         topics: depLog.topics,
         data: depLog.data,
         blockNumber: 101,
-        blockHash: h32("blk-101"),
+        blockHash: comet.blockHash(101),
         transactionHash: h32("tx-dep"),
         index: 0
       },
@@ -293,7 +312,7 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
         topics: batchLog.topics,
         data: batchLog.data,
         blockNumber: 104,
-        blockHash: h32("blk-104"),
+        blockHash: comet.blockHash(104),
         transactionHash: h32("tx-b1"),
         index: 0
       }
@@ -324,7 +343,7 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
       chunkSize: 2,
       feeVault: FEE_VAULT,
       cometClient: {
-        getCommit: async (h) => comet.buildCommit(h, h32(`blk-${h}`)),
+        getCommit: async (h) => comet.buildCommit(h),
         getValidators: async () => comet.validators
       },
       cosmosChainId: COSMOS_CHAIN_ID,
@@ -333,9 +352,9 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
       trustedCheckpoint: {
         cosmosChainId: COSMOS_CHAIN_ID,
         trustedHeight: 100,
-        trustedBlockHash: h32("blk-100"),
+        trustedBlockHash: comet.blockHash(100),
         trustedValidatorsHash: "0x" + comet.validatorsHashHex.toLowerCase(),
-        signedHeader: comet.buildCommit(100, h32("blk-100")),
+        signedHeader: comet.buildCommit(100),
         validators: comet.validators
       }
     });
@@ -372,7 +391,7 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
       0n,
       FEE_VAULT,
       undefined,
-      { blockNumber: 101n, blockHash: h32("blk-101") }
+      { blockNumber: 101n, blockHash: comet.blockHash(101) }
     );
     const depLog = SETTLER_EVENT_IFACE.encodeEventLog("Deposited", [
       TRADER_B,
@@ -406,8 +425,8 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
     for (let bn = 100; bn <= 104; bn++) {
       blocks.set(bn, {
         number: bn,
-        hash: h32(`blk-${bn}`),
-        parentHash: h32(`blk-${bn - 1}`),
+        hash: comet.blockHash(bn),
+        parentHash: comet.blockHash(bn - 1),
         timestamp: 1700000000 + bn,
         stateRoot: "0x" + "aa".repeat(32)
       });
@@ -421,7 +440,7 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
         topics: depLog.topics,
         data: depLog.data,
         blockNumber: 101,
-        blockHash: h32("blk-101"),
+        blockHash: comet.blockHash(101),
         transactionHash: h32("tx-dep"),
         index: 0
       },
@@ -430,7 +449,7 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
         topics: batchLog.topics,
         data: batchLog.data,
         blockNumber: 102,
-        blockHash: h32("blk-102"),
+        blockHash: comet.blockHash(102),
         transactionHash: h32("tx-b1"),
         index: 0
       },
@@ -439,7 +458,7 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
         topics: wLog.topics,
         data: wLog.data,
         blockNumber: 103,
-        blockHash: h32("blk-103"),
+        blockHash: comet.blockHash(103),
         transactionHash: wTxHash,
         index: 0
       }
@@ -456,13 +475,13 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
       getTransactionReceipt: async (hash: string) => {
         if (hash !== wTxHash || receiptMode === "missing") return null;
         if (receiptMode === "wrong_block") {
-          return { transactionHash: hash, blockNumber: 999, blockHash: h32("blk-103"), status: 1, logs: [] };
+          return { transactionHash: hash, blockNumber: 999, blockHash: comet.blockHash(103), status: 1, logs: [] };
         }
         if (receiptMode === "missing_log") {
           return {
             transactionHash: hash,
             blockNumber: 103,
-            blockHash: h32("blk-103"),
+            blockHash: comet.blockHash(103),
             status: 1,
             logs: [{ address: TRADER_A, topics: ["0x" + "ff".repeat(32)], index: 0 }]
           };
@@ -470,7 +489,7 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
         return {
           transactionHash: hash,
           blockNumber: 103,
-          blockHash: h32("blk-103"),
+          blockHash: comet.blockHash(103),
           status: 1,
           logs: [{ address: SETTLER, topics: wLog.topics, data: wLog.data, index: 0 }]
         };
@@ -486,7 +505,7 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
         startBlock: 101,
         feeVault: FEE_VAULT,
         cometClient: {
-          getCommit: async (h) => comet.buildCommit(h, h32(`blk-${h}`)),
+          getCommit: async (h) => comet.buildCommit(h),
           getValidators: async () => comet.validators
         },
         cosmosChainId: COSMOS_CHAIN_ID,
@@ -495,9 +514,9 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
         trustedCheckpoint: {
           cosmosChainId: COSMOS_CHAIN_ID,
           trustedHeight: 100,
-          trustedBlockHash: h32("blk-100"),
+          trustedBlockHash: comet.blockHash(100),
           trustedValidatorsHash: "0x" + comet.validatorsHashHex.toLowerCase(),
-          signedHeader: comet.buildCommit(100, h32("blk-100")),
+          signedHeader: comet.buildCommit(100),
           validators: comet.validators
         }
       });
@@ -729,6 +748,507 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
         fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
       } catch {
         // Windows SQLite WAL handle release lag on temp dir
+      }
+    }
+  });
+
+  it("Stage 5B.1: blocks premature v2 promotion on partial/corrupted legacy DBs, survives interrupted re-verification, and promotes only after full historical verification", async function () {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oreveil-wt-v2mig-"));
+    const dbPath = path.join(tmpDir, "legacy-wt.db");
+    try {
+      const comet = createCometFixture(COSMOS_CHAIN_ID);
+      const ledger = new AccountLedger();
+      ledger.credit(TRADER_A, ethers.ZeroAddress, ethers.parseEther("25"));
+      const batch1 = executeBatchFBA(
+        1,
+        1,
+        [],
+        ledger,
+        [],
+        CHAIN_ID,
+        SETTLER,
+        102,
+        0n,
+        FEE_VAULT,
+        undefined,
+        { blockNumber: 101n, blockHash: comet.blockHash(101) }
+      );
+      const batch2 = executeBatchFBA(
+        2,
+        2,
+        [],
+        ledger,
+        [],
+        CHAIN_ID,
+        SETTLER,
+        103,
+        0n,
+        FEE_VAULT,
+        undefined,
+        { blockNumber: 102n, blockHash: comet.blockHash(102) }
+      );
+
+      const depLog = SETTLER_EVENT_IFACE.encodeEventLog("Deposited", [
+        TRADER_A,
+        ethers.ZeroAddress,
+        ethers.parseEther("25")
+      ]);
+      const b1Log = SETTLER_EVENT_IFACE.encodeEventLog("BatchSettled", [
+        1,
+        ethers.ZeroHash,
+        batch1.newStateRoot,
+        batch1.withdrawalRoot,
+        batch1.dataHash
+      ]);
+      const b1Calldata = SETTLER_EVENT_IFACE.encodeFunctionData("settleBatch", [
+        1,
+        ethers.ZeroHash,
+        batch1.newStateRoot,
+        batch1.withdrawalRoot,
+        batch1.daPayload!,
+        "0x" + "11".repeat(64)
+      ]);
+      const b2Calldata = SETTLER_EVENT_IFACE.encodeFunctionData("settleBatch", [
+        2,
+        batch1.newStateRoot,
+        batch2.newStateRoot,
+        batch2.withdrawalRoot,
+        batch2.daPayload!,
+        "0x" + "22".repeat(64)
+      ]);
+      const blocks = new Map<number, EvmBlockHeader>();
+      for (let bn = 100; bn <= 103; bn++) {
+        blocks.set(bn, {
+          number: bn,
+          hash: comet.blockHash(bn),
+          parentHash: comet.blockHash(bn - 1),
+          timestamp: 1700000000 + bn,
+          stateRoot: "0x" + "aa".repeat(32)
+        });
+      }
+
+      // Seed a legacy v1 SQLite database (pre-verification_algo_version schema) with block #101, deposit, batch #1, and tampered checkpoint
+      const legacyDb = new DatabaseSync(dbPath);
+      legacyDb.exec(`
+        CREATE TABLE wt_sync_state (
+          chain_id INTEGER NOT NULL, settler_address TEXT NOT NULL,
+          synced_block INTEGER NOT NULL, last_verified_batch_id INTEGER NOT NULL,
+          last_verified_cutoff INTEGER NOT NULL, last_verified_root TEXT NOT NULL,
+          integrity_status TEXT NOT NULL, updated_at TEXT NOT NULL,
+          PRIMARY KEY (chain_id, settler_address)
+        );
+        CREATE TABLE wt_finalized_deposits (
+          chain_id INTEGER NOT NULL, settler_address TEXT NOT NULL,
+          tx_hash TEXT NOT NULL, log_index INTEGER NOT NULL,
+          block_number INTEGER NOT NULL, block_hash TEXT NOT NULL,
+          user_address TEXT NOT NULL, asset_address TEXT NOT NULL,
+          amount_wei TEXT NOT NULL, applied_batch_id INTEGER,
+          PRIMARY KEY (chain_id, settler_address, tx_hash, log_index)
+        );
+        CREATE TABLE wt_account_balances (
+          chain_id INTEGER NOT NULL, settler_address TEXT NOT NULL,
+          account_kind TEXT NOT NULL, account_address TEXT NOT NULL,
+          asset_address TEXT NOT NULL, balance_wei TEXT NOT NULL,
+          PRIMARY KEY (chain_id, settler_address, account_kind, account_address, asset_address)
+        );
+        CREATE TABLE wt_consumed_nonces (
+          chain_id INTEGER NOT NULL, settler_address TEXT NOT NULL,
+          trader_address TEXT NOT NULL, order_nonce TEXT NOT NULL, batch_id INTEGER NOT NULL,
+          PRIMARY KEY (chain_id, settler_address, trader_address, order_nonce)
+        );
+        CREATE TABLE wt_pending_withdrawals (
+          chain_id INTEGER NOT NULL, settler_address TEXT NOT NULL,
+          batch_id INTEGER NOT NULL, withdrawal_index INTEGER NOT NULL,
+          recipient TEXT NOT NULL, asset_address TEXT NOT NULL,
+          amount_wei TEXT NOT NULL, status TEXT NOT NULL,
+          executed_tx_hash TEXT, executed_block INTEGER, executed_block_hash TEXT,
+          PRIMARY KEY (chain_id, settler_address, batch_id, withdrawal_index)
+        );
+        CREATE TABLE wt_batches (
+          chain_id INTEGER NOT NULL, settler_address TEXT NOT NULL,
+          batch_id INTEGER NOT NULL, prev_state_root TEXT NOT NULL,
+          new_state_root TEXT NOT NULL, withdrawal_root TEXT NOT NULL,
+          data_hash TEXT NOT NULL, prev_cutoff_block INTEGER NOT NULL,
+          deposit_cutoff_block INTEGER NOT NULL, block_number INTEGER NOT NULL,
+          transaction_hash TEXT NOT NULL, log_index INTEGER NOT NULL, da_payload_hex TEXT NOT NULL,
+          PRIMARY KEY (chain_id, settler_address, batch_id)
+        );
+        CREATE TABLE wt_fraud_alerts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, chain_id INTEGER NOT NULL,
+          settler_address TEXT NOT NULL, batch_id INTEGER NOT NULL, block_number INTEGER NOT NULL,
+          transaction_hash TEXT NOT NULL, on_chain_state_root TEXT NOT NULL,
+          expected_state_root TEXT NOT NULL, reason TEXT NOT NULL, timestamp TEXT NOT NULL
+        );
+        CREATE TABLE wt_solvency_checks (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, chain_id INTEGER NOT NULL,
+          settler_address TEXT NOT NULL, batch_id INTEGER NOT NULL, block_number INTEGER NOT NULL,
+          block_hash TEXT NOT NULL, asset_address TEXT NOT NULL, token_decimals INTEGER NOT NULL,
+          vault_balance_wei TEXT NOT NULL, user_liabilities_wei TEXT NOT NULL,
+          fee_liabilities_wei TEXT NOT NULL, pending_withdrawals_wei TEXT NOT NULL,
+          sequencer_bond_wei TEXT NOT NULL, passed INTEGER NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TABLE wt_verified_blocks (
+          chain_id INTEGER NOT NULL, settler_address TEXT NOT NULL,
+          block_number INTEGER NOT NULL, block_hash TEXT NOT NULL,
+          parent_hash TEXT NOT NULL, state_root TEXT,
+          PRIMARY KEY (chain_id, settler_address, block_number)
+        );
+        CREATE TABLE wt_trusted_checkpoint (
+          chain_id INTEGER NOT NULL, settler_address TEXT NOT NULL,
+          cosmos_chain_id TEXT NOT NULL, trusted_height INTEGER NOT NULL,
+          trusted_time_iso TEXT NOT NULL, trusted_time_ms INTEGER NOT NULL,
+          trusted_block_hash TEXT NOT NULL, trusted_app_hash TEXT NOT NULL,
+          trusted_validators_hash TEXT NOT NULL, trusted_next_validators_hash TEXT NOT NULL,
+          trusted_signed_header_json TEXT NOT NULL, trusted_validators_json TEXT NOT NULL,
+          trusting_period_ms INTEGER NOT NULL, trust_level_numerator INTEGER NOT NULL,
+          trust_level_denominator INTEGER NOT NULL, updated_at TEXT NOT NULL,
+          PRIMARY KEY (chain_id, settler_address)
+        );
+      `);
+      legacyDb.prepare(
+        `INSERT INTO wt_sync_state VALUES (?, ?, 102, 1, 101, ?, 'HEALTHY_AND_VERIFIED', '2026-11-27T00:00:00.000Z')`
+      ).run(CHAIN_ID, SETTLER, batch1.newStateRoot);
+      legacyDb.prepare(
+        `INSERT INTO wt_account_balances VALUES (?, ?, 'TRADER', ?, ?, ?)`
+      ).run(CHAIN_ID, SETTLER, TRADER_A.toLowerCase(), ethers.ZeroAddress.toLowerCase(), ethers.parseEther("25").toString());
+      legacyDb.prepare(
+        `INSERT INTO wt_verified_blocks VALUES (?, ?, 101, ?, ?, ?)`
+      ).run(CHAIN_ID, SETTLER, comet.blockHash(101), comet.blockHash(100), "0x" + "aa".repeat(32));
+      legacyDb.prepare(
+        `INSERT INTO wt_verified_blocks VALUES (?, ?, 102, ?, ?, ?)`
+      ).run(CHAIN_ID, SETTLER, comet.blockHash(102), comet.blockHash(101), "0x" + "aa".repeat(32));
+      legacyDb.prepare(
+        `INSERT INTO wt_finalized_deposits VALUES (?, ?, ?, 0, 101, ?, ?, ?, ?, 1)`
+      ).run(CHAIN_ID, SETTLER, h32("tx-dep-101"), comet.blockHash(101), TRADER_A.toLowerCase(), ethers.ZeroAddress.toLowerCase(), ethers.parseEther("25").toString());
+      legacyDb.prepare(
+        `INSERT INTO wt_batches VALUES (?, ?, 1, ?, ?, ?, ?, 100, 101, 102, ?, 0, ?)`
+      ).run(CHAIN_ID, SETTLER, ethers.ZeroHash, batch1.newStateRoot, batch1.withdrawalRoot, batch1.dataHash, h32("tx-b1"), ethers.hexlify(batch1.daPayload!));
+      // Deliberately insert tampered signed header JSON in wt_trusted_checkpoint
+      const cpCommit = comet.buildCommit(100);
+      legacyDb.prepare(
+        `INSERT INTO wt_trusted_checkpoint VALUES (?, ?, ?, 100, ?, ?, ?, ?, ?, ?, ?, ?, 86400000, 1, 3, '2026-11-27T00:00:00.000Z')`
+      ).run(
+        CHAIN_ID,
+        SETTLER,
+        COSMOS_CHAIN_ID,
+        cpCommit.signed_header.header.time,
+        Date.parse(cpCommit.signed_header.header.time),
+        comet.blockHash(100),
+        "0x" + "aa".repeat(32),
+        "0x" + comet.validatorsHashHex.toLowerCase(),
+        "0x" + comet.validatorsHashHex.toLowerCase(),
+        "{}", // tampered empty JSON
+        JSON.stringify(comet.validators)
+      );
+      legacyDb.close();
+
+      let failBlock101Once = true;
+      const provider: Record<string, any> = {
+        getBlockNumber: async () => 102,
+        getBlock: async (bn: number) => {
+          if (failBlock101Once && bn === 101) {
+            throw new Error("SIMULATED_INTERRUPTED_REVERIFY_101");
+          }
+          return blocks.get(bn) ?? null;
+        },
+        getLogs: async () => [],
+        getTransaction: async (hash: string) =>
+          hash === h32("tx-b1") ? { hash, data: b1Calldata } : { hash, data: b2Calldata },
+        getTransactionReceipt: async (hash: string) => {
+          if (hash === h32("tx-dep-101")) {
+            return {
+              transactionHash: hash,
+              status: 1,
+              blockNumber: 101,
+              blockHash: comet.blockHash(101),
+              logs: [{ address: SETTLER, topics: depLog.topics, data: depLog.data, index: 0 }]
+            };
+          }
+          if (hash === h32("tx-b1")) {
+            return {
+              transactionHash: hash,
+              status: 1,
+              blockNumber: 102,
+              blockHash: comet.blockHash(102),
+              logs: [{ address: SETTLER, topics: b1Log.topics, data: b1Log.data, index: 0 }]
+            };
+          }
+          return null;
+        }
+      };
+
+      const wt1 = new OreVeilWatchtower({
+        provider: provider as unknown as Provider,
+        settlerAddress: SETTLER,
+        contractVersion: "V2_ACTIVE",
+        chainId: CHAIN_ID,
+        startBlock: 101,
+        feeVault: FEE_VAULT,
+        dbPath,
+        cometClient: {
+          getCommit: async (h) => comet.buildCommit(h),
+          getValidators: async () => comet.validators
+        },
+        cosmosChainId: COSMOS_CHAIN_ID,
+        requireMptVerification: false,
+        insecureTestOnlyDisableMpt: true
+      });
+
+      // 1. Corrupt checkpoint blocks authentication & promotion
+      let threwCorrupt = false;
+      try {
+        await wt1.reverifyHistoricalRecordsToV2();
+      } catch (e: any) {
+        threwCorrupt = /CORRUPT_TRUSTED_CHECKPOINT|Malformed/i.test(String(e?.message ?? e));
+      }
+      expect(threwCorrupt).to.equal(true);
+      expect(wt1.verificationAlgoVersion).to.equal(1);
+      expect(wt1.hasUnverifiedLegacyRecords()).to.equal(true);
+
+      // 2. Fix checkpoint JSON cleanly, then process a new batch directly -> must STILL stay v1 while historical records remain unverified
+      (wt1 as any).upsertTrustedCheckpointInternal(
+        {
+          chainId: CHAIN_ID,
+          settlerAddress: SETTLER,
+          cosmosChainId: COSMOS_CHAIN_ID,
+          trustedHeight: 100,
+          trustedTimeIso: cpCommit.signed_header.header.time,
+          trustedTimeMs: Date.parse(cpCommit.signed_header.header.time),
+          trustedBlockHash: comet.blockHash(100),
+          trustedAppHash: "0x" + "aa".repeat(32),
+          trustedValidatorsHash: "0x" + comet.validatorsHashHex.toLowerCase(),
+          trustedNextValidatorsHash: "0x" + comet.validatorsHashHex.toLowerCase(),
+          trustedSignedHeaderJson: JSON.stringify(cpCommit),
+          trustedValidators: comet.validators,
+          trustingPeriodMs: 86_400_000,
+          trustLevelNumerator: 1,
+          trustLevelDenominator: 3
+        },
+        "2026-12-01T00:00:00.000Z"
+      );
+      // Force checkpoint back to verified_algo_version=1 to verify reverifyHistoricalRecordsToV2 path + interrupted block recovery
+      (wt1 as any).wtDb.exec(`UPDATE wt_trusted_checkpoint SET verified_algo_version = 1;`);
+
+      const b2Res = wt1.processBatchWithDeposits({
+        batchEvent: {
+          batchId: 2,
+          prevStateRoot: batch1.newStateRoot,
+          newStateRoot: batch2.newStateRoot,
+          withdrawalRoot: batch2.withdrawalRoot,
+          dataHash: batch2.dataHash,
+          blockNumber: 103,
+          transactionHash: h32("tx-b2"),
+          logIndex: 0
+        },
+        daPayload: batch2.daPayload!,
+        prevCutoffBlock: 101,
+        depositCutoffBlock: 102,
+        feeVault: FEE_VAULT
+      });
+      expect(b2Res.success).to.equal(true);
+      // Historical batch #1 and blocks #101..102 are still v1 -> must NOT promote wt_sync_state to v2!
+      expect(wt1.verificationAlgoVersion).to.equal(1);
+
+      // Add block 103 & remove batch 2 (or add batch 2 receipt/block 103 to provider) so reverify checks full chain cleanly
+      blocks.set(103, {
+        number: 103,
+        hash: comet.blockHash(103),
+        parentHash: comet.blockHash(102),
+        timestamp: 1700000103,
+        stateRoot: "0x" + "aa".repeat(32)
+      });
+      (wt1 as any).wtDb
+        .prepare(`DELETE FROM wt_batches WHERE batch_id = 2`)
+        .run();
+      (wt1 as any).wtDb
+        .prepare(
+          `UPDATE wt_sync_state SET last_verified_batch_id = 1, last_verified_cutoff = 101, last_verified_root = ?, verification_algo_version = 1`
+        )
+        .run(batch1.newStateRoot);
+
+      // 3. Interrupted historical re-verification at block #101 leaves verification_algo_version === 1
+      let threwMid = false;
+      try {
+        await wt1.reverifyHistoricalRecordsToV2();
+      } catch (e: any) {
+        threwMid = /SIMULATED_INTERRUPTED_REVERIFY_101/.test(String(e?.message ?? e));
+      }
+      expect(threwMid).to.equal(true);
+      expect(wt1.verificationAlgoVersion).to.equal(1);
+      expect(wt1.hasUnverifiedLegacyRecords()).to.equal(true);
+      wt1.close();
+
+      // 4. Restart after outage: resume & verify all historical records -> promotes cleanly to v2
+      failBlock101Once = false;
+      const wtResumed = new OreVeilWatchtower({
+        provider: provider as unknown as Provider,
+        settlerAddress: SETTLER,
+        contractVersion: "V2_ACTIVE",
+        chainId: CHAIN_ID,
+        startBlock: 101,
+        feeVault: FEE_VAULT,
+        dbPath,
+        cometClient: {
+          getCommit: async (h) => comet.buildCommit(h),
+          getValidators: async () => comet.validators
+        },
+        cosmosChainId: COSMOS_CHAIN_ID,
+        requireMptVerification: false,
+        insecureTestOnlyDisableMpt: true
+      });
+      expect(wtResumed.verificationAlgoVersion).to.equal(1);
+      const rev = await wtResumed.reverifyHistoricalRecordsToV2();
+      expect(rev.promoted).to.equal(true);
+      expect(wtResumed.verificationAlgoVersion).to.equal(2);
+      expect(wtResumed.hasUnverifiedLegacyRecords()).to.equal(false);
+
+      // 5. Durable insolvency persistence to wt_sync_state & wt_fraud_alerts
+      wtResumed.verifyIndependentAssetSolvency({
+        assetAddress: ethers.ZeroAddress,
+        tokenDecimals: 18,
+        atBlockNumber: 102,
+        atBlockHash: comet.blockHash(102),
+        vaultBalanceWei: ethers.parseEther("1")
+      });
+      wtResumed.close();
+
+      const verifyDb = new DatabaseSync(dbPath, { readOnly: true });
+      const syncRow = verifyDb
+        .prepare(`SELECT integrity_status FROM wt_sync_state WHERE chain_id = ? AND settler_address = ?`)
+        .get(CHAIN_ID, SETTLER) as { integrity_status: string };
+      const alertRows = verifyDb
+        .prepare(`SELECT reason FROM wt_fraud_alerts WHERE chain_id = ? AND settler_address = ? ORDER BY id DESC LIMIT 1`)
+        .get(CHAIN_ID, SETTLER) as { reason: string } | undefined;
+      verifyDb.close();
+      expect(syncRow.integrity_status).to.equal("DIVERGENT");
+      expect(alertRows?.reason).to.include("INSOLVENCY_DETECTED");
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      } catch {
+        // Windows SQLite WAL handle release lag on temp dir
+      }
+    }
+  });
+
+  it("Stage 5B.1: keeps legacy DB at v1 after empty block sync and enforces fresh DB INITIALIZING -> v2 lifecycle", async function () {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oreveil-wt-empty-fresh-"));
+    try {
+      const comet = createCometFixture(COSMOS_CHAIN_ID);
+      const blocks = new Map<number, EvmBlockHeader>();
+      for (let bn = 100; bn <= 104; bn++) {
+        blocks.set(bn, {
+          number: bn,
+          hash: comet.blockHash(bn),
+          parentHash: comet.blockHash(bn - 1),
+          timestamp: 1700000000 + bn,
+          stateRoot: "0x" + "aa".repeat(32)
+        });
+      }
+      const emptyProvider: Record<string, any> = {
+        getBlockNumber: async () => 104,
+        getBlock: async (bn: number) => blocks.get(bn) ?? null,
+        getLogs: async () => [],
+        getTransaction: async () => null,
+        getTransactionReceipt: async () => null
+      };
+      emptyProvider.provider = emptyProvider;
+
+      // 1. Fresh DB lifecycle: starts at v1 INITIALIZING, reaches v2 ONLY after verified sync + checkpoint
+      const freshPath = path.join(tmpDir, "fresh.db");
+      const freshWt = new OreVeilWatchtower({
+        provider: emptyProvider as unknown as Provider,
+        settlerAddress: SETTLER,
+        contractVersion: "V2_ACTIVE",
+        chainId: CHAIN_ID,
+        startBlock: 101,
+        dbPath: freshPath,
+        cometClient: {
+          getCommit: async (h) => comet.buildCommit(h),
+          getValidators: async () => comet.validators
+        },
+        cosmosChainId: COSMOS_CHAIN_ID,
+        requireMptVerification: false,
+        insecureTestOnlyDisableMpt: true,
+        trustedCheckpoint: {
+          cosmosChainId: COSMOS_CHAIN_ID,
+          trustedHeight: 100,
+          trustedBlockHash: comet.blockHash(100),
+          trustedValidatorsHash: "0x" + comet.validatorsHashHex.toLowerCase(),
+          signedHeader: comet.buildCommit(100),
+          validators: comet.validators
+        }
+      });
+      expect(freshWt.integrityStatus).to.equal("INITIALIZING");
+      expect(freshWt.verificationAlgoVersion).to.equal(1);
+      await freshWt.syncAndVerifyFromChain(101, 102);
+      expect(freshWt.verificationAlgoVersion).to.equal(2);
+      freshWt.close();
+
+      // 2. Legacy DB with unverified historical block #101 (deleted from RPC!) must remain v1 after syncing an empty block #103
+      const legacyPath = path.join(tmpDir, "legacy-empty.db");
+      const ldb = new DatabaseSync(legacyPath);
+      ldb.exec(`
+        CREATE TABLE wt_sync_state (
+          chain_id INTEGER NOT NULL, settler_address TEXT NOT NULL,
+          synced_block INTEGER NOT NULL, last_verified_batch_id INTEGER NOT NULL,
+          last_verified_cutoff INTEGER NOT NULL, last_verified_root TEXT NOT NULL,
+          integrity_status TEXT NOT NULL, verification_algo_version INTEGER NOT NULL DEFAULT 1,
+          updated_at TEXT NOT NULL, PRIMARY KEY (chain_id, settler_address)
+        );
+        CREATE TABLE wt_verified_blocks (
+          chain_id INTEGER NOT NULL, settler_address TEXT NOT NULL,
+          block_number INTEGER NOT NULL, block_hash TEXT NOT NULL,
+          parent_hash TEXT NOT NULL, state_root TEXT,
+          PRIMARY KEY (chain_id, settler_address, block_number)
+        );
+      `);
+      ldb.prepare(
+        `INSERT INTO wt_sync_state VALUES (?, ?, 102, 0, 100, ?, 'HEALTHY_AND_VERIFIED', 1, '2026-11-27T00:00:00.000Z')`
+      ).run(CHAIN_ID, SETTLER, ethers.ZeroHash);
+      ldb.prepare(
+        `INSERT INTO wt_verified_blocks VALUES (?, ?, 101, ?, ?, ?)`
+      ).run(CHAIN_ID, SETTLER, h32("missing-historic-blk"), comet.blockHash(100), "0x" + "aa".repeat(32));
+      ldb.close();
+
+      const legacyWt = new OreVeilWatchtower({
+        provider: emptyProvider as unknown as Provider,
+        settlerAddress: SETTLER,
+        contractVersion: "V2_ACTIVE",
+        chainId: CHAIN_ID,
+        startBlock: 103,
+        dbPath: legacyPath,
+        cometClient: {
+          getCommit: async (h) => comet.buildCommit(h),
+          getValidators: async () => comet.validators
+        },
+        cosmosChainId: COSMOS_CHAIN_ID,
+        requireMptVerification: false,
+        insecureTestOnlyDisableMpt: true,
+        trustedCheckpoint: {
+          cosmosChainId: COSMOS_CHAIN_ID,
+          trustedHeight: 102,
+          trustedBlockHash: comet.blockHash(102),
+          trustedValidatorsHash: "0x" + comet.validatorsHashHex.toLowerCase(),
+          signedHeader: comet.buildCommit(102),
+          validators: comet.validators
+        }
+      });
+
+      let syncRejected = false;
+      try {
+        await legacyWt.syncAndVerifyFromChain(103, 103);
+      } catch (err: any) {
+        syncRejected = /HISTORICAL_REVERIFY_BLOCK_MISMATCH/.test(String(err?.message ?? err));
+      }
+      expect(syncRejected).to.equal(true);
+      expect(legacyWt.verificationAlgoVersion).to.equal(1);
+      legacyWt.close();
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      } catch {
+        // Windows SQLite WAL handle release lag
       }
     }
   });

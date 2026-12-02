@@ -24,7 +24,10 @@ import {
 } from "../../sequencer/batchEncoding";
 
 export { DEFAULT_DIANA_RPC, DEFAULT_DEPLOYER_EVM };
-export const DEFAULT_SETTLER_ADDRESS = "0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44";
+/** Archived deployment. Pass explicitly only when validating historical V1 artefacts. */
+export const ARCHIVED_V1_SETTLER_ADDRESS = "0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44";
+/** Active Diana V2 deployment used by new dry-run simulations. */
+export const DEFAULT_SETTLER_ADDRESS = "0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0";
 export const DEFAULT_CALLER_ADDRESS = DEFAULT_DEPLOYER_EVM;
 export const MAX_BLOCK_GAS_LIMIT = 30_000_000n;
 export const DEFAULT_FALLBACK_GAS_LIMIT = 3_500_000n;
@@ -75,7 +78,7 @@ export function parseContractRevert(error: any, contractInterface?: ethers.Inter
     try {
       const parsed = contractInterface.parseError(errorData);
       if (parsed) return parsed.name;
-    } catch {}
+    } catch { }
   }
 
   if (error?.reason) return error.reason;
@@ -319,9 +322,9 @@ export function formatDryRunReport(report: DryRunReport): string {
     `   Solvency Headroom  : ${report.solvencyMarginRatio.toLocaleString()}x batch fee`,
     ...(report.revertReason
       ? [
-          "--------------------------------------------------------------------------------",
-          ` REVERT DIAGNOSTIC   : ${report.revertReason}`
-        ]
+        "--------------------------------------------------------------------------------",
+        ` REVERT DIAGNOSTIC   : ${report.revertReason}`
+      ]
       : []),
     "================================================================================"
   ].join("\n");

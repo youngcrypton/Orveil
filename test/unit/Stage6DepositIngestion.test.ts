@@ -13,8 +13,10 @@ import {
 } from "../../sequencer/custodyStore";
 import {
   CometBftClient,
+  CometBftHeader,
   CometSignedCommitResponse,
   CometValidatorEntry,
+  CosmosRestCometBftClient,
   DEFAULT_MAX_CLOCK_DRIFT_MS,
   DepositIngestor,
   EvmBlockHeader,
@@ -27,10 +29,12 @@ import {
   MAX_DIANA_LOG_RANGE,
   TrustedCometCheckpointInput,
   authenticateCometValidatorSet,
+  computeCometBftHeaderHash,
   encodeCanonicalVoteSignBytes,
   encodeSimpleValidator,
   parseCometTimestampMs,
-  simpleHashFromByteSlices
+  simpleHashFromByteSlices,
+  verifyCometBftCommitQuorum
 } from "../../sequencer/depositIngestor";
 
 const DEPOSITED_IFACE = new ethers.Interface([
@@ -91,10 +95,7 @@ function buildCometCommit(params: {
   overrideValidatorsHashHex?: string;
   overrideNextValidatorsHashHex?: string;
   corruptSignatureAt?: number;
-}): { commit: CometSignedCommitResponse; validators: CometValidatorEntry[] } {
-  const blockHashHexNo0x = (
-    params.overrideBlockIdHashHex ?? params.block.hash.slice(2)
-  ).toUpperCase();
+}): { commit: CometSignedCommitResponse; validators: CometValidatorEntry[]; headerHash0x: string } {
   const appHashHexNo0x = (
     params.overrideAppHashHex ??
     (params.block.stateRoot ?? ethers.ZeroHash).slice(2)
@@ -105,15 +106,46 @@ function buildCometCommit(params: {
     params.overrideNextValidatorsHashHex ??
     computeValidatorsHashHex(params.nextValidators ?? params.validators);
 
+  // Strictly monotonic RFC3339Nano timestamp derived from block timestamp
+  const tsIso = new Date(params.block.timestamp * 1000).toISOString();
+  const headerTimeIso = tsIso.replace(/\.\d+Z$/, ".123456789Z");
+
+  const prevHashNo0x = params.block.parentHash.replace(/^0x/, "").toUpperCase();
+  const prevPartsHashHex = crypto
+    .createHash("sha256")
+    .update(`parts-${params.block.number - 1}-${prevHashNo0x}`)
+    .digest("hex")
+    .toUpperCase();
+  const header: CometBftHeader = {
+    version: { block: "11", app: "0" },
+    chain_id: params.cosmosChainId,
+    height: String(params.block.number),
+    time: headerTimeIso,
+    last_block_id: {
+      hash: prevHashNo0x,
+      parts: { total: 1, hash: prevPartsHashHex }
+    },
+    last_commit_hash: crypto.createHash("sha256").update(`lc-${params.block.number}`).digest("hex").toUpperCase(),
+    data_hash: crypto.createHash("sha256").update(`data-${params.block.number}`).digest("hex").toUpperCase(),
+    validators_hash: validatorsHashHex,
+    next_validators_hash: nextValidatorsHashHex,
+    consensus_hash: crypto.createHash("sha256").update(`cons-${params.cosmosChainId}`).digest("hex").toUpperCase(),
+    app_hash: appHashHexNo0x,
+    last_results_hash: crypto.createHash("sha256").update(`res-${params.block.number}`).digest("hex").toUpperCase(),
+    evidence_hash: crypto.createHash("sha256").digest("hex").toUpperCase(),
+    proposer_address: params.validators[0].address
+  };
+
+  const headerHash0x = computeCometBftHeaderHash(header);
+  const blockHashHexNo0x = (
+    params.overrideBlockIdHashHex ?? headerHash0x.slice(2)
+  ).toUpperCase();
+
   const partsHashHex = crypto
     .createHash("sha256")
     .update(`parts-${params.block.number}-${blockHashHexNo0x}`)
     .digest("hex")
     .toUpperCase();
-
-  // Strictly monotonic RFC3339Nano timestamp derived from block timestamp
-  const tsIso = new Date(params.block.timestamp * 1000).toISOString();
-  const headerTimeIso = tsIso.replace(/\.\d+Z$/, ".123456789Z");
 
   const signersSource = params.signerValidators ?? params.validators;
   const activeIndices =
@@ -150,17 +182,11 @@ function buildCometCommit(params: {
   });
 
   return {
+    headerHash0x,
     commit: {
       canonical: true,
       signed_header: {
-        header: {
-          chain_id: params.cosmosChainId,
-          height: String(params.block.number),
-          time: headerTimeIso,
-          validators_hash: validatorsHashHex,
-          next_validators_hash: nextValidatorsHashHex,
-          app_hash: appHashHexNo0x
-        },
+        header,
         commit: {
           height: String(params.block.number),
           round: 0,
@@ -358,16 +384,17 @@ describe("Stage 6.2A Hardened: Validator Authentication, Light Client, Complete 
 
     let parentHash = ethers.keccak256(ethers.toUtf8Bytes(`parent-before-${start}`));
     for (let bn = start; bn <= end; bn++) {
-      const blk = makeBlock(bn, parentHash);
-      blocks.set(bn, blk);
-      primary.blocks.set(bn, blk);
-      secondary.blocks.set(bn, blk);
-      const { commit, validators: vals } = buildCometCommit({
+      const tmpBlk = makeBlock(bn, parentHash);
+      const { commit, validators: vals, headerHash0x } = buildCometCommit({
         cosmosChainId: "qorechain-diana",
-        block: blk,
+        block: tmpBlk,
         validators,
         signerIndices
       });
+      const blk = { ...tmpBlk, hash: headerHash0x };
+      blocks.set(bn, blk);
+      primary.blocks.set(bn, blk);
+      secondary.blocks.set(bn, blk);
       comet.commits.set(bn, commit);
       comet.validators.set(bn, vals);
       parentHash = blk.hash;
@@ -609,6 +636,185 @@ describe("Stage 6.2A Hardened: Validator Authentication, Light Client, Complete 
         global.fetch = origFetch;
       }
     });
+
+    it("computes canonical CometBFT v0.38.26 (block v11) Header.Hash matching live Diana checkpoint #10856571", () => {
+      const cpPath = path.resolve(__dirname, "../../deployments/comet-checkpoint.json");
+      const cp = JSON.parse(fs.readFileSync(cpPath, "utf8"));
+      const header: CometBftHeader = cp.signedHeader.signed_header.header;
+      const computed = computeCometBftHeaderHash(header);
+      expect(computed).to.equal(cp.trustedBlockHash.toLowerCase());
+
+      const verified = verifyCometBftCommitQuorum(
+        cp.signedHeader,
+        cp.validators,
+        cp.cosmosChainId
+      );
+      expect(verified.height).to.equal(10856571);
+      expect(verified.blockHash0x).to.equal(cp.trustedBlockHash.toLowerCase());
+      expect(verified.verifiedSigners).to.be.greaterThan(0);
+    });
+
+    it("binds all 14 canonical CometBFT header fields to block_id.hash and rejects all 12 tampering/missing vectors before quorum", () => {
+      const vals = [makeValidator(100n), makeValidator(100n), makeValidator(100n)];
+      const altVals = [makeValidator(100n), makeValidator(100n), makeValidator(100n)];
+      const rawBlk: EvmBlockHeader = {
+        number: 777,
+        hash: ethers.ZeroHash,
+        parentHash: ethers.keccak256(ethers.toUtf8Bytes("parent-776")),
+        timestamp: 1795550777,
+        stateRoot: ethers.keccak256(ethers.toUtf8Bytes("state-777"))
+      };
+      const base = buildCometCommit({
+        cosmosChainId: "qorechain-diana",
+        block: rawBlk,
+        validators: vals,
+        signerIndices: [0, 1, 2]
+      });
+      const expectedBlk: EvmBlockHeader = { ...rawBlk, hash: base.headerHash0x };
+
+      // Baseline passes cleanly
+      expect(() =>
+        verifyCometBftCommitQuorum(base.commit, base.validators, "qorechain-diana", expectedBlk, {
+          verifyAppHashMatch: true,
+          nowMs: expectedBlk.timestamp * 1000 + 5_000,
+          maxClockDriftMs: 60_000
+        })
+      ).to.not.throw();
+
+      const cloneCommit = (): CometSignedCommitResponse =>
+        JSON.parse(JSON.stringify(base.commit)) as CometSignedCommitResponse;
+
+      // 1. Tampered header.app_hash
+      {
+        const c = cloneCommit();
+        c.signed_header.header.app_hash = "99".repeat(32);
+        expect(() => verifyCometBftCommitQuorum(c, base.validators, "qorechain-diana")).to.throw(
+          FinalityVerificationError,
+          /Header\.Hash mismatch/
+        );
+      }
+
+      // 2. Tampered header.height (even with commit.height synchronized to match)
+      {
+        const c = cloneCommit();
+        c.signed_header.header.height = "778";
+        c.signed_header.commit.height = "778";
+        expect(() => verifyCometBftCommitQuorum(c, base.validators, "qorechain-diana")).to.throw(
+          FinalityVerificationError,
+          /Header\.Hash mismatch/
+        );
+      }
+
+      // 3. Tampered header.time
+      {
+        const c = cloneCommit();
+        c.signed_header.header.time = new Date((expectedBlk.timestamp + 1) * 1000).toISOString();
+        expect(() => verifyCometBftCommitQuorum(c, base.validators, "qorechain-diana")).to.throw(
+          FinalityVerificationError,
+          /Header\.Hash mismatch/
+        );
+      }
+
+      // 4. Tampered header.chain_id (tested with matching expected chain_id to isolate Header.Hash binding)
+      {
+        const c = cloneCommit();
+        c.signed_header.header.chain_id = "forged-chain";
+        expect(() => verifyCometBftCommitQuorum(c, base.validators, "forged-chain")).to.throw(
+          FinalityVerificationError,
+          /Header\.Hash mismatch/
+        );
+      }
+
+      // 5. Tampered header.validators_hash (with matching forged validator set so validators_hash passes first)
+      {
+        const c = cloneCommit();
+        const altCommit = buildCometCommit({
+          cosmosChainId: "qorechain-diana",
+          block: rawBlk,
+          validators: altVals,
+          signerIndices: [0, 1, 2]
+        });
+        c.signed_header.header.validators_hash = altCommit.commit.signed_header.header.validators_hash;
+        expect(() => verifyCometBftCommitQuorum(c, altCommit.validators, "qorechain-diana")).to.throw(
+          FinalityVerificationError,
+          /Header\.Hash mismatch/
+        );
+      }
+
+      // 6. Tampered header.next_validators_hash
+      {
+        const c = cloneCommit();
+        c.signed_header.header.next_validators_hash = "AA".repeat(32);
+        expect(() => verifyCometBftCommitQuorum(c, base.validators, "qorechain-diana")).to.throw(
+          FinalityVerificationError,
+          /Header\.Hash mismatch/
+        );
+      }
+
+      // 7. Tampered header.last_block_id.hash
+      {
+        const c = cloneCommit();
+        c.signed_header.header.last_block_id.hash = "BB".repeat(32);
+        expect(() => verifyCometBftCommitQuorum(c, base.validators, "qorechain-diana")).to.throw(
+          FinalityVerificationError,
+          /Header\.Hash mismatch/
+        );
+      }
+
+      // 8. Tampered header.data_hash
+      {
+        const c = cloneCommit();
+        c.signed_header.header.data_hash = "CC".repeat(32);
+        expect(() => verifyCometBftCommitQuorum(c, base.validators, "qorechain-diana")).to.throw(
+          FinalityVerificationError,
+          /Header\.Hash mismatch/
+        );
+      }
+
+      // 9. Tampered header.consensus_hash
+      {
+        const c = cloneCommit();
+        c.signed_header.header.consensus_hash = "DD".repeat(32);
+        expect(() => verifyCometBftCommitQuorum(c, base.validators, "qorechain-diana")).to.throw(
+          FinalityVerificationError,
+          /Header\.Hash mismatch/
+        );
+      }
+
+      // 10. Tampered header.proposer_address
+      {
+        const c = cloneCommit();
+        c.signed_header.header.proposer_address = "EE".repeat(20);
+        expect(() => verifyCometBftCommitQuorum(c, base.validators, "qorechain-diana")).to.throw(
+          FinalityVerificationError,
+          /Header\.Hash mismatch/
+        );
+      }
+
+      // 11. Missing canonical header fields
+      {
+        const c = cloneCommit();
+        delete (c.signed_header.header as any).consensus_hash;
+        expect(() => verifyCometBftCommitQuorum(c, base.validators, "qorechain-diana")).to.throw(
+          FinalityVerificationError,
+          /Incomplete or malformed CometBFT header/
+        );
+      }
+
+      // 12. Forged commit.block_id.hash != Header.Hash(header) even with 100% valid signatures on forged block_id.hash
+      {
+        const forgedCommit = buildCometCommit({
+          cosmosChainId: "qorechain-diana",
+          block: rawBlk,
+          validators: vals,
+          signerIndices: [0, 1, 2],
+          overrideBlockIdHashHex: "12".repeat(32)
+        });
+        expect(() =>
+          verifyCometBftCommitQuorum(forgedCommit.commit, forgedCommit.validators, "qorechain-diana")
+        ).to.throw(FinalityVerificationError, /Header\.Hash mismatch/);
+      }
+    });
   });
 
   describe("2. Trusted Light-Client Checkpoint, Rotation, Skipping Overlap & Expiry (Defect #2)", () => {
@@ -687,6 +893,9 @@ describe("Stage 6.2A Hardened: Validator Authentication, Light Client, Complete 
           validators: valsEpoch2,
           signerIndices: [0, 1, 2]
         });
+        const rotatedBlk11 = { ...blk11, hash: rotated11.headerHash0x };
+        primary.blocks.set(11, rotatedBlk11);
+        secondary.blocks.set(11, rotatedBlk11);
         comet.commits.set(11, rotated11.commit);
         comet.validators.set(11, rotated11.validators);
 
@@ -718,26 +927,27 @@ describe("Stage 6.2A Hardened: Validator Authentication, Light Client, Complete 
         const primary = new MockEvmRpc(CHAIN_ID, 11);
         const secondary = new MockEvmRpc(CHAIN_ID, 11);
         const comet = new MockCometClient();
-        const blk10 = makeBlock(10, ethers.ZeroHash);
-        const blk11 = makeBlock(11, blk10.hash);
-        primary.blocks.set(10, blk10);
-        primary.blocks.set(11, blk11);
-        secondary.blocks.set(10, blk10);
-        secondary.blocks.set(11, blk11);
-
+        const rawBlk10 = makeBlock(10, ethers.ZeroHash);
         const c10 = buildCometCommit({
           cosmosChainId: "qorechain-diana",
-          block: blk10,
+          block: rawBlk10,
           validators: valsEpoch1,
           nextValidators: valsEpoch2, // commits to upcoming rotation!
           signerIndices: [0, 1, 2]
         });
+        const blk10 = { ...rawBlk10, hash: c10.headerHash0x };
+        const rawBlk11 = makeBlock(11, blk10.hash);
         const c11 = buildCometCommit({
           cosmosChainId: "qorechain-diana",
-          block: blk11,
+          block: rawBlk11,
           validators: valsEpoch2,
           signerIndices: [0, 1, 2]
         });
+        const blk11 = { ...rawBlk11, hash: c11.headerHash0x };
+        primary.blocks.set(10, blk10);
+        primary.blocks.set(11, blk11);
+        secondary.blocks.set(10, blk10);
+        secondary.blocks.set(11, blk11);
         comet.commits.set(10, c10.commit);
         comet.validators.set(10, c10.validators);
         comet.commits.set(11, c11.commit);
@@ -833,28 +1043,20 @@ describe("Stage 6.2A Hardened: Validator Authentication, Light Client, Complete 
         const comet = new MockCometClient();
         let prev = ethers.ZeroHash;
         for (let bn = 10; bn <= 13; bn++) {
-          const blk = makeBlock(bn, prev);
+          const rawBlk = makeBlock(bn, prev);
+          const vSet = bn === 10 ? [oldValA, oldValB] : [oldValA, newValC, newValD];
+          const sIdx = bn === 10 ? [0, 1] : [0, 1, 2];
+          const c = buildCometCommit({
+            cosmosChainId: "qorechain-diana",
+            block: rawBlk,
+            validators: vSet,
+            signerIndices: sIdx
+          });
+          const blk = { ...rawBlk, hash: c.headerHash0x };
           primary.blocks.set(bn, blk);
           secondary.blocks.set(bn, blk);
-          if (bn === 10) {
-            const c = buildCometCommit({
-              cosmosChainId: "qorechain-diana",
-              block: blk,
-              validators: [oldValA, oldValB], // #10 next_validators_hash stays Set 1 -> adjacent #11 catches forged rotation if bisected!
-              signerIndices: [0, 1]
-            });
-            comet.commits.set(10, c.commit);
-            comet.validators.set(10, c.validators);
-          } else {
-            const c = buildCometCommit({
-              cosmosChainId: "qorechain-diana",
-              block: blk,
-              validators: [oldValA, newValC, newValD],
-              signerIndices: [0, 1, 2]
-            });
-            comet.commits.set(bn, c.commit);
-            comet.validators.set(bn, c.validators);
-          }
+          comet.commits.set(bn, c.commit);
+          comet.validators.set(bn, c.validators);
           prev = blk.hash;
         }
         const c10 = comet.commits.get(10)!;
@@ -973,13 +1175,9 @@ describe("Stage 6.2A Hardened: Validator Authentication, Light Client, Complete 
       const { primary, secondary, comet, blocks, trustedCheckpoint, anchorNowMs } =
         setupLinearChain(10, 11, vals, [0, 1, 2]);
       const blk11 = blocks.get(11)!;
-      const badAppHash = buildCometCommit({
-        cosmosChainId: "qorechain-diana",
-        block: blk11,
-        validators: vals,
-        overrideAppHashHex: "99".repeat(32)
-      });
-      comet.commits.set(11, badAppHash.commit);
+      // Preserve cryptographically authentic CometBFT header #11, while reporting a divergent EVM stateRoot
+      primary.blocks.set(11, { ...blk11, stateRoot: "0x" + "99".repeat(32) });
+      secondary.blocks.set(11, { ...blk11, stateRoot: "0x" + "99".repeat(32) });
 
       const ingestor = new DepositIngestor(
         store,
@@ -1617,23 +1815,24 @@ describe("Stage 6.2A Hardened: Validator Authentication, Light Client, Complete 
         // Wait: target #14 is checked first (timestamp <= now + 10_000). Let #12 have timestamp just under #14? No, if #14 is within drift and #12 is BEFORE #14 in block order, #12 cannot be > #14 AND <= now+drift simultaneously unless #14 is checked at time T, or #12 is ahead of local clock when #14 also wasn't? Wait: if #12 is future-dated (+20s) and #14 has normal ts (+3s), bisection catches #12's clock drift BEFORE reaching monotonic check!
         for (let bn = 10; bn <= 14; bn++) {
           const ts = bn === 12 ? baseTs + 60 : baseTs + bn;
-          const blk: EvmBlockHeader = {
+          const rawBlk: EvmBlockHeader = {
             number: bn,
-            hash: ethers.keccak256(ethers.toUtf8Bytes(`bisect-${bn}`)),
+            hash: ethers.ZeroHash,
             parentHash: prev,
             timestamp: ts,
             stateRoot: ethers.keccak256(ethers.toUtf8Bytes(`bisect-sr-${bn}`))
           };
-          primary.blocks.set(bn, blk);
-          secondary.blocks.set(bn, blk);
           const vSet = bn === 10 ? setA : setB;
           const c = buildCometCommit({
             cosmosChainId: "qorechain-diana",
-            block: blk,
+            block: rawBlk,
             validators: vSet,
-            nextValidators: bn === 10 ? setB : setB,
+            nextValidators: setB,
             signerIndices: [0, 1, 2]
           });
+          const blk = { ...rawBlk, hash: c.headerHash0x };
+          primary.blocks.set(bn, blk);
+          secondary.blocks.set(bn, blk);
           comet.commits.set(bn, c.commit);
           comet.validators.set(bn, c.validators);
           prev = blk.hash;
@@ -2118,6 +2317,80 @@ describe("Stage 6.2A Hardened: Validator Authentication, Light Client, Complete 
         })
       ).to.throw(CustodyInvariantError);
       s2.close();
+    });
+
+    it("Stage 5B.1: enforces protobuf uint32 bounds on parts.total/block_id_flag and rejects missing hdr.version.block in CosmosRestCometBftClient", async () => {
+      const vals = [makeValidator(100n)];
+      const blk910: EvmBlockHeader = {
+        number: 910,
+        hash: "0x" + "11".repeat(32),
+        parentHash: "0x" + "22".repeat(32),
+        timestamp: 1700000910,
+        stateRoot: "0x" + "aa".repeat(32)
+      };
+      const built = buildCometCommit({
+        cosmosChainId: "qorechain-diana",
+        block: blk910,
+        validators: vals,
+        signerIndices: [0]
+      });
+
+      const badLastParts = structuredClone(built.commit);
+      badLastParts.signed_header.header.last_block_id.parts.total = 4_294_967_296; // > 0xFFFFFFFF
+      expect(() =>
+        verifyCometBftCommitQuorum(badLastParts, built.validators, "qorechain-diana")
+      ).to.throw(/uint32/);
+
+      const badCommitParts = structuredClone(built.commit);
+      badCommitParts.signed_header.commit.block_id.parts.total = 4_294_967_296;
+      expect(() =>
+        verifyCometBftCommitQuorum(badCommitParts, built.validators, "qorechain-diana")
+      ).to.throw(/uint32/);
+
+      const badFlag = structuredClone(built.commit);
+      badFlag.signed_header.commit.signatures[0].block_id_flag = 99 as any;
+      expect(() =>
+        verifyCometBftCommitQuorum(badFlag, built.validators, "qorechain-diana")
+      ).to.throw(/block_id_flag/);
+
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = String(input);
+        const jsonBody = url.includes("/blocks/910")
+          ? {
+              block: {
+                header: {
+                  version: { app: "0" }, // missing block version!
+                  chain_id: "qorechain-diana",
+                  height: "910",
+                  time: "2026-12-01T00:00:00.000Z"
+                }
+              }
+            }
+          : {
+              sdk_block: {
+                last_commit: {
+                  height: "910",
+                  round: 0,
+                  block_id: {
+                    hash: Buffer.alloc(32, 1).toString("base64"),
+                    part_set_header: { total: 1, hash: Buffer.alloc(32, 2).toString("base64") }
+                  },
+                  signatures: []
+                }
+              }
+            };
+        return new Response(JSON.stringify(jsonBody), {
+          status: 200,
+          headers: { "Content-Type": "application/json" }
+        });
+      }) as typeof fetch;
+      try {
+        const restClient = new CosmosRestCometBftClient("https://mock-rest.local");
+        expect(await restClient.getCommit(910)).to.equal(null);
+      } finally {
+        globalThis.fetch = origFetch;
+      }
     });
   });
 });

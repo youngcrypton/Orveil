@@ -87,11 +87,12 @@ describe("OreVeil V2: Automated Watchtower Fraud-Challenge Submission (Local Har
   let feeVault: any;
   let refundAddr: any;
   let challenger: any;
+  let validPubKey: string;
   let dummySig: string;
 
   beforeEach(async function () {
     [owner, sequencer, feeVault, refundAddr, challenger] = await ethers.getSigners();
-    const validPubKey = ethers.hexlify(ethers.randomBytes(2592));
+    validPubKey = ethers.hexlify(ethers.randomBytes(2592));
     const kemKeyHash = ethers.keccak256(ethers.toUtf8Bytes("kem-key"));
     dummySig = ethers.hexlify(ethers.randomBytes(4627));
 
@@ -596,7 +597,7 @@ describe("OreVeil V2: Automated Watchtower Fraud-Challenge Submission (Local Har
         requireMptVerification: false,
         autoChallengeEnabled: true,
         challengerSigner: challenger,
-      insecureTestOnlyAllowSendTransactionFallback: true
+        insecureTestOnlyAllowSendTransactionFallback: true
       });
       (wt1 as any).recordChallengeSubmission({
         batchId: 1,
@@ -622,7 +623,7 @@ describe("OreVeil V2: Automated Watchtower Fraud-Challenge Submission (Local Har
         requireMptVerification: false,
         autoChallengeEnabled: true,
         challengerSigner: challenger,
-      insecureTestOnlyAllowSendTransactionFallback: true,
+        insecureTestOnlyAllowSendTransactionFallback: true,
         onChallengeEvent: (e) => events2.push(e)
       });
 
@@ -671,7 +672,7 @@ describe("OreVeil V2: Automated Watchtower Fraud-Challenge Submission (Local Har
         requireMptVerification: false,
         autoChallengeEnabled: true,
         challengerSigner: challenger,
-      insecureTestOnlyAllowSendTransactionFallback: true
+        insecureTestOnlyAllowSendTransactionFallback: true
       };
 
       const wt1 = new OreVeilWatchtower(commonOpts);
@@ -941,9 +942,8 @@ describe("OreVeil V2: Automated Watchtower Fraud-Challenge Submission (Local Har
         const settler4Addr = await settler4.getAddress();
         await settler4.connect(owner).setTimingParameters(600, 3600);
         await settler4.connect(owner).setTrustedFeeVault(feeVault.address);
-        const validPubKey4 = await settler.sequencerPublicKey();
         const kemKeyHash4 = ethers.keccak256(ethers.toUtf8Bytes("kem-key-4"));
-        await settler4.connect(sequencer).registerSequencer(validPubKey4, kemKeyHash4, refundAddr.address, {
+        await settler4.connect(sequencer).registerSequencer(validPubKey, kemKeyHash4, refundAddr.address, {
           value: ethers.parseEther("10.0")
         });
         const daBytes4 = makeV2Payload(1, 1);
@@ -1065,7 +1065,7 @@ describe("OreVeil V2: Automated Watchtower Fraud-Challenge Submission (Local Har
         requireMptVerification: false,
         autoChallengeEnabled: true,
         challengerSigner: challenger,
-      insecureTestOnlyAllowSendTransactionFallback: true,
+        insecureTestOnlyAllowSendTransactionFallback: true,
         requireEvmWindowCheck: true,
         windowFetcher: async () => c.win
       });
@@ -1143,7 +1143,7 @@ describe("OreVeil V2: Automated Watchtower Fraud-Challenge Submission (Local Har
         requireMptVerification: false,
         autoChallengeEnabled: true,
         challengerSigner: challenger,
-      insecureTestOnlyAllowSendTransactionFallback: true
+        insecureTestOnlyAllowSendTransactionFallback: true
       });
       // Simulate Watchtower having a BROADCAST_PENDING tx that wasn't the winning tx
       (wt as any).recordChallengeSubmission({
@@ -1756,7 +1756,7 @@ describe("OreVeil V2: Automated Watchtower Fraud-Challenge Submission (Local Har
         requireMptVerification: false,
         autoChallengeEnabled: true,
         challengerSigner: challenger,
-      insecureTestOnlyAllowSendTransactionFallback: true
+        insecureTestOnlyAllowSendTransactionFallback: true
       });
       const wtB = new OreVeilWatchtower({
         provider: ethers.provider,
@@ -1771,7 +1771,7 @@ describe("OreVeil V2: Automated Watchtower Fraud-Challenge Submission (Local Har
         requireMptVerification: false,
         autoChallengeEnabled: true,
         challengerSigner: challenger,
-      insecureTestOnlyAllowSendTransactionFallback: true
+        insecureTestOnlyAllowSendTransactionFallback: true
       });
 
       const batchInput = {

@@ -40,6 +40,9 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
   let onChainLatestBatchId: number;
   let onChainLatestStateRoot: string;
   let onChainSequencerPubKey: string;
+  let onChainFeeVault: string;
+  let onChainLastCutoffBlock: bigint;
+  let onChainLastCutoffHash: string;
   let isStage4DeployedOnDiana = false;
 
   before(async function () {
@@ -49,9 +52,9 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
     const network = await provider.getNetwork();
     expect(Number(network.chainId)).to.equal(DIANA_CHAIN_ID);
 
-    // Load authentic sequencer ML-DSA-87 keypair
-    const keyPath = path.join(process.cwd(), "deployments", "sequencer-key.json");
-    expect(fs.existsSync(keyPath), "Sequencer keyfile must exist").to.be.true;
+    // Load active V2 sequencer ML-DSA-87 keypair (account-pqc-key.json)
+    const keyPath = path.join(process.cwd(), "deployments", "account-pqc-key.json");
+    expect(fs.existsSync(keyPath), "Active V2 sequencer keyfile (account-pqc-key.json) must exist").to.be.true;
     const rawKey = JSON.parse(fs.readFileSync(keyPath, "utf8"));
 
     const publicKeyBytes = ethers.getBytes(rawKey.publicKey);
@@ -66,15 +69,26 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
 
     sequencer = new BatchSequencer(sequencerKeypair, DEFAULT_SETTLER_ADDRESS, DIANA_CHAIN_ID);
 
-    // Read live contract state
+    // Read live V2 contract state
     const settler = OreVeilSettler__factory.connect(DEFAULT_SETTLER_ADDRESS, provider);
     onChainLatestBatchId = Number(await settler.latestBatchId());
     onChainLatestStateRoot = await settler.latestStateRoot();
     onChainSequencerPubKey = await settler.sequencerPublicKey();
+    onChainFeeVault = ethers.getAddress(await settler.trustedFeeVault());
+    onChainLastCutoffBlock = await settler.lastDepositCutoffBlock();
+    const cutoffBlk = await provider.getBlock(Number(onChainLastCutoffBlock));
+    onChainLastCutoffHash = cutoffBlk?.hash ?? ethers.ZeroHash;
 
-    // Probe whether remote Diana contract has been upgraded to Stage 4 Option A settleBatch
+    // Probe whether remote Diana contract has been upgraded to V2 settleBatch
     try {
-      const dummyDA = encodeBatchDA(createCanonicalEmptyBatchPayload(onChainLatestBatchId + 1, 0n));
+      const dummyDA = encodeBatchDA(
+        createCanonicalEmptyBatchPayload(onChainLatestBatchId + 1, 0n, {
+          feeVault: onChainFeeVault,
+          depositCutoffBlockNumber: onChainLastCutoffBlock,
+          depositCutoffBlockHash: onChainLastCutoffHash,
+          postAccountCount: 0
+        })
+      );
       await settler.settleBatch.staticCall(
         BigInt(onChainLatestBatchId + 1),
         onChainLatestStateRoot,
@@ -136,7 +150,17 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
       const prevStateRoot = onChainLatestStateRoot;
       const newStateRoot = ethers.keccak256(ethers.toUtf8Bytes(`diana_layer4_state_${Date.now()}`));
       const withdrawalRoot = ethers.keccak256(ethers.toUtf8Bytes(`diana_layer4_withdrawal_${Date.now()}`));
-      const dataHash = ethers.keccak256(ethers.toUtf8Bytes(`diana_layer4_data_${Date.now()}`));
+      const postAccountCount = 1;
+      const daBytes = encodeBatchDA(
+        createCanonicalEmptyBatchPayload(targetBatchId, 0n, {
+          feeVault: onChainFeeVault,
+          depositCutoffBlockNumber: onChainLastCutoffBlock,
+          depositCutoffBlockHash: onChainLastCutoffHash,
+          postAccountCount
+        })
+      );
+      const daPayload = ethers.hexlify(daBytes);
+      const dataHash = ethers.keccak256(daBytes);
 
       const commitmentHash = BatchSequencer.computeCommitmentHash(
         DIANA_CHAIN_ID,
@@ -145,7 +169,11 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
         prevStateRoot,
         newStateRoot,
         withdrawalRoot,
-        dataHash
+        dataHash,
+        onChainFeeVault,
+        onChainLastCutoffBlock,
+        onChainLastCutoffHash,
+        postAccountCount
       );
 
       const signature = sequencer.signCommitment(commitmentHash);
@@ -156,6 +184,7 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
         newStateRoot,
         withdrawalRoot,
         dataHash,
+        daPayload,
         commitmentHash,
         signature,
         chainId: DIANA_CHAIN_ID
@@ -266,6 +295,16 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
 
     it("D3-3: should revert with InvalidMLDSASignature when signature is tampered by 1 byte", async function () {
       const targetBatchId = onChainLatestBatchId + 1;
+      const daBytes = encodeBatchDA(
+        createCanonicalEmptyBatchPayload(targetBatchId, 0n, {
+          feeVault: onChainFeeVault,
+          depositCutoffBlockNumber: onChainLastCutoffBlock,
+          depositCutoffBlockHash: onChainLastCutoffHash,
+          postAccountCount: 0
+        })
+      );
+      const daPayload = ethers.hexlify(daBytes);
+      const dataHash = ethers.keccak256(daBytes);
       const commitmentHash = BatchSequencer.computeCommitmentHash(
         DIANA_CHAIN_ID,
         DEFAULT_SETTLER_ADDRESS,
@@ -273,7 +312,11 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
         onChainLatestStateRoot,
         ethers.ZeroHash,
         ethers.ZeroHash,
-        ethers.ZeroHash
+        dataHash,
+        onChainFeeVault,
+        onChainLastCutoffBlock,
+        onChainLastCutoffHash,
+        0
       );
       const authenticSignature = sequencer.signCommitment(commitmentHash);
 
@@ -287,7 +330,8 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
         prevStateRoot: onChainLatestStateRoot,
         newStateRoot: ethers.ZeroHash,
         withdrawalRoot: ethers.ZeroHash,
-        dataHash: ethers.ZeroHash,
+        dataHash,
+        daPayload,
         commitmentHash,
         signature: tamperedSignature,
         chainId: DIANA_CHAIN_ID
@@ -302,6 +346,16 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
     it("D3-4: should revert when signature is generated under cross-chain chainId (domain separation tampering)", async function () {
       const targetBatchId = onChainLatestBatchId + 1;
       const forgedChainId = 1; // Ethereum mainnet chainId instead of Diana 9800
+      const daBytes = encodeBatchDA(
+        createCanonicalEmptyBatchPayload(targetBatchId, 0n, {
+          feeVault: onChainFeeVault,
+          depositCutoffBlockNumber: onChainLastCutoffBlock,
+          depositCutoffBlockHash: onChainLastCutoffHash,
+          postAccountCount: 0
+        })
+      );
+      const daPayload = ethers.hexlify(daBytes);
+      const dataHash = ethers.keccak256(daBytes);
 
       const forgedCommitmentHash = BatchSequencer.computeCommitmentHash(
         forgedChainId,
@@ -310,7 +364,11 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
         onChainLatestStateRoot,
         ethers.ZeroHash,
         ethers.ZeroHash,
-        ethers.ZeroHash
+        dataHash,
+        onChainFeeVault,
+        onChainLastCutoffBlock,
+        onChainLastCutoffHash,
+        0
       );
       const forgedSignature = sequencer.signCommitment(forgedCommitmentHash);
 
@@ -320,7 +378,8 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
         prevStateRoot: onChainLatestStateRoot,
         newStateRoot: ethers.ZeroHash,
         withdrawalRoot: ethers.ZeroHash,
-        dataHash: ethers.ZeroHash,
+        dataHash,
+        daPayload,
         commitmentHash: forgedCommitmentHash,
         signature: forgedSignature,
         chainId: forgedChainId
@@ -371,23 +430,41 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
     before(async function () {
       if (!isStage4DeployedOnDiana) return;
       const targetBatchId = onChainLatestBatchId + 1;
+      const newStateRoot = ethers.keccak256(ethers.toUtf8Bytes("gas_test_state"));
+      const withdrawalRoot = ethers.keccak256(ethers.toUtf8Bytes("gas_test_withdrawal"));
+      const postAccountCount = 1;
+      const daBytes = encodeBatchDA(
+        createCanonicalEmptyBatchPayload(targetBatchId, 0n, {
+          feeVault: onChainFeeVault,
+          depositCutoffBlockNumber: onChainLastCutoffBlock,
+          depositCutoffBlockHash: onChainLastCutoffHash,
+          postAccountCount
+        })
+      );
+      const daPayload = ethers.hexlify(daBytes);
+      const dataHash = ethers.keccak256(daBytes);
       const commitmentHash = BatchSequencer.computeCommitmentHash(
         DIANA_CHAIN_ID,
         DEFAULT_SETTLER_ADDRESS,
         targetBatchId,
         onChainLatestStateRoot,
-        ethers.keccak256(ethers.toUtf8Bytes("gas_test_state")),
-        ethers.keccak256(ethers.toUtf8Bytes("gas_test_withdrawal")),
-        ethers.keccak256(ethers.toUtf8Bytes("gas_test_data"))
+        newStateRoot,
+        withdrawalRoot,
+        dataHash,
+        onChainFeeVault,
+        onChainLastCutoffBlock,
+        onChainLastCutoffHash,
+        postAccountCount
       );
       const signature = sequencer.signCommitment(commitmentHash);
 
       const payload: BatchCommitmentPayload = {
         batchId: targetBatchId,
         prevStateRoot: onChainLatestStateRoot,
-        newStateRoot: ethers.keccak256(ethers.toUtf8Bytes("gas_test_state")),
-        withdrawalRoot: ethers.keccak256(ethers.toUtf8Bytes("gas_test_withdrawal")),
-        dataHash: ethers.keccak256(ethers.toUtf8Bytes("gas_test_data")),
+        newStateRoot,
+        withdrawalRoot,
+        dataHash,
+        daPayload,
         commitmentHash,
         signature,
         chainId: DIANA_CHAIN_ID
@@ -464,6 +541,16 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
 
     it("D5-2: should pass assertBatchReadyForBroadcast on valid report", async function () {
       const targetBatchId = onChainLatestBatchId + 1;
+      const daBytes = encodeBatchDA(
+        createCanonicalEmptyBatchPayload(targetBatchId, 0n, {
+          feeVault: onChainFeeVault,
+          depositCutoffBlockNumber: onChainLastCutoffBlock,
+          depositCutoffBlockHash: onChainLastCutoffHash,
+          postAccountCount: 0
+        })
+      );
+      const daPayload = ethers.hexlify(daBytes);
+      const dataHash = ethers.keccak256(daBytes);
       const commitmentHash = BatchSequencer.computeCommitmentHash(
         DIANA_CHAIN_ID,
         DEFAULT_SETTLER_ADDRESS,
@@ -471,7 +558,11 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
         onChainLatestStateRoot,
         ethers.ZeroHash,
         ethers.ZeroHash,
-        ethers.ZeroHash
+        dataHash,
+        onChainFeeVault,
+        onChainLastCutoffBlock,
+        onChainLastCutoffHash,
+        0
       );
       const signature = sequencer.signCommitment(commitmentHash);
 
@@ -480,7 +571,8 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
         prevStateRoot: onChainLatestStateRoot,
         newStateRoot: ethers.ZeroHash,
         withdrawalRoot: ethers.ZeroHash,
-        dataHash: ethers.ZeroHash,
+        dataHash,
+        daPayload,
         commitmentHash,
         signature,
         chainId: DIANA_CHAIN_ID

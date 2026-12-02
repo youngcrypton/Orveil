@@ -764,8 +764,8 @@ describe("Sub-Phase 2.2: Frequent Batch Auction (FBA) Matching Engine & State Ro
         expiryBlock: 1000,
         epochId: 1
       };
-      const signedBuy = await signOrderEIP712(buyParams, wallet1, 9800);
       const sequencerAddress = "0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44";
+      const signedBuy = await signOrderEIP712(buyParams, wallet1, 9800, sequencerAddress);
       const kemFingerprint = ethers.keccak256(sequencerKeypair.publicKey);
       const kemContext = createVerifiedKemContext({
         registryResponse: {
@@ -795,7 +795,7 @@ describe("Sub-Phase 2.2: Frequent Batch Auction (FBA) Matching Engine & State Ro
         expiryBlock: 1000,
         epochId: 1
       };
-      const signedSell = await signOrderEIP712(sellParams, wallet2, 9800);
+      const signedSell = await signOrderEIP712(sellParams, wallet2, 9800, sequencerAddress);
       const sealedSell = sealOrder(signedSell, kemContext, 1, 9800, sequencerAddress);
 
       // 4. Sequencer Side: Unseal orders using secret key

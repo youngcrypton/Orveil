@@ -5,7 +5,8 @@ import * as readline from "readline";
 import * as dotenv from "dotenv";
 import {
   runPreflightCheck,
-  DEFAULT_SETTLER_ADDRESS
+  DEFAULT_SETTLER_ADDRESS,
+  ARCHIVED_V1_SETTLER_ADDRESS
 } from "./lib/preflightCheck";
 import {
   OrderParams,
@@ -296,7 +297,7 @@ async function main(): Promise<void> {
   const onChainLatestBatchId = Number(await settler.latestBatchId());
   const onChainLatestStateRoot = await settler.latestStateRoot();
   const isV2Target =
-    cliArgs.v2 || targetSettlerAddress.toLowerCase() !== DEFAULT_SETTLER_ADDRESS.toLowerCase();
+    cliArgs.v2 || targetSettlerAddress.toLowerCase() !== ARCHIVED_V1_SETTLER_ADDRESS.toLowerCase();
   let depositCutoff: { blockNumber: number; blockHash: string } | undefined;
   let trustedFeeVault: string | undefined;
   if (isV2Target) {
@@ -349,7 +350,7 @@ async function main(): Promise<void> {
   // STAGE 4: Post-Quantum Anchor Signing (Layer 2)
   // =========================================================================
   console.log("[Stage 4/7] Generating NIST FIPS 204 (ML-DSA-87) Batch Signature (Layer 2)...");
-  
+
   // Assemble V2 commitment matching live on-chain latestStateRoot and DA payload header
   const commitmentHash = BatchSequencer.computeCommitmentHash(
     DIANA_CHAIN_ID,

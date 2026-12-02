@@ -5,6 +5,7 @@ import {
   assertBatchReadyForBroadcast,
   DEFAULT_DIANA_RPC,
   DEFAULT_SETTLER_ADDRESS,
+  ARCHIVED_V1_SETTLER_ADDRESS,
   DEFAULT_DEPLOYER_EVM,
   DEFAULT_FALLBACK_GAS_LIMIT,
   MAX_BLOCK_GAS_LIMIT
@@ -169,7 +170,7 @@ export async function broadcastBatchSettlement(
   // Step 0: QoreX 1.2.5 / Diana Scoped EVM Window Gate (for V2 live Diana broadcasts)
   if (
     !options?.skipEvmWindowCheck &&
-    settlerAddress.toLowerCase() !== DEFAULT_SETTLER_ADDRESS.toLowerCase()
+    settlerAddress.toLowerCase() !== ARCHIVED_V1_SETTLER_ADDRESS.toLowerCase()
   ) {
     const net = await provider.getNetwork();
     if (Number(net.chainId) === DIANA_CHAIN_ID) {
