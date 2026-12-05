@@ -200,12 +200,16 @@ export interface Batch2SimulationResult {
 export async function runIsolatedBatch2Simulation(options?: {
   dsaKeyPath?: string;
   kemKeyPath?: string;
+  expectedPublicKeyHash?: string;
   batchId?: number;
   expectedPrevStateRoot?: string;
   overrideLedger?: AccountLedger;
   emptyOrders?: boolean;
 }): Promise<Batch2SimulationResult> {
-  const keyInfo = resolveAndVerifyV2SigningKey({ dsaKeyPath: options?.dsaKeyPath });
+  const keyInfo = resolveAndVerifyV2SigningKey({
+    dsaKeyPath: options?.dsaKeyPath,
+    expectedPublicKeyHash: options?.expectedPublicKeyHash
+  });
   const batchId = options?.batchId ?? 2;
   if (batchId !== 2) {
     throw new Error(`BATCH2_SIMULATION_INVALID_ID: expected batchId 2, got ${batchId}`);

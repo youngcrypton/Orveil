@@ -751,6 +751,61 @@ describe("Stage 2: Client Order Authentication, Confidentiality & NIST FIPS Inva
         "order signature verification failed"
       );
     });
+
+    it("should enforce expectedSettlerAddress, expectedChainId, and inner/outer epochId parity in unsealOrder", async function () {
+      const targetSettler = DEFAULT_SETTLER_ADDRESS;
+      const otherSettler = "0x1111111111111111111111111111111111111111";
+      const baseOrder: OrderParams = {
+        trader: traderAddress,
+        baseToken: mockNativeQor,
+        quoteToken: mockFusd,
+        side: "BUY",
+        amount: 10_000_000_000n,
+        limitPrice: 1_250_000_000_000_000_000n,
+        orderNonce: 77,
+        expiryBlock: 10450000,
+        epochId: 120
+      };
+      const signed = await signOrderEIP712(baseOrder, traderWallet, DEFAULT_CHAIN_ID, targetSettler);
+      const env = sealOrderWithValidKey(signed, 120, DEFAULT_CHAIN_ID, targetSettler);
+
+      const okOrder = unsealOrder(env, sequencerKeypair.secretKey, {
+        expectedChainId: DEFAULT_CHAIN_ID,
+        expectedSettlerAddress: targetSettler.toLowerCase()
+      });
+      expect(okOrder.orderNonce).to.equal(77n);
+
+      expect(() =>
+        unsealOrder(env, sequencerKeypair.secretKey, { expectedSettlerAddress: otherSettler })
+      ).to.throw("unsealOrder: settlerAddress mismatch");
+
+      expect(() =>
+        unsealOrder(env, sequencerKeypair.secretKey, { expectedChainId: 31337 })
+      ).to.throw("unsealOrder: chainId mismatch");
+
+      // Inner signed payload has epochId=120 while sealed envelope header + AAD claim epochId=121
+      const badEpochPayload = Buffer.from(
+        JSON.stringify({
+          ...signed,
+          amount: signed.amount.toString(),
+          limitPrice: signed.limitPrice.toString()
+        }),
+        "utf8"
+      );
+      const mismatchedEpochEnv = sealRawPayloadForTesting(
+        badEpochPayload,
+        sequencerKeypair.publicKey,
+        121,
+        DEFAULT_CHAIN_ID,
+        targetSettler
+      );
+      expect(() =>
+        unsealOrder(mismatchedEpochEnv, sequencerKeypair.secretKey, {
+          expectedChainId: DEFAULT_CHAIN_ID,
+          expectedSettlerAddress: targetSettler
+        })
+      ).to.throw("epochId mismatch");
+    });
   });
 
   // =========================================================================
@@ -1586,8 +1641,68 @@ describe("Stage 2: Client Order Authentication, Confidentiality & NIST FIPS Inva
 
       const order202 = await signOrderEIP712({ ...testOrder, epochId: 202 }, traderWallet);
       const env = sealOrder(order202, newVerifiedContext, 202);
-      const unsealed = unsealOrder(env, newKeypair.secretKey);
+      const unsealed = unsealOrder(env, newKeypair.secretKey, {
+        expectedChainId: DEFAULT_CHAIN_ID,
+        expectedSettlerAddress: DEFAULT_SETTLER_ADDRESS,
+        expectedEpochId: 202
+      });
       expect(unsealed.trader.toLowerCase()).to.equal(traderAddress.toLowerCase());
+    });
+
+    it("should reject cross-epoch replay and protocolVersion mismatch in unsealOrder", async function () {
+      const kp = generateKemKeypair();
+      const fp = ethers.keccak256(kp.publicKey);
+      const ctx = createVerifiedKemContext({
+        registryResponse: {
+          found: true,
+          key: {
+            address: sequencerAddress,
+            algorithm_id: 2,
+            algorithm_name: "ML-KEM-1024",
+            public_key: Buffer.from(kp.publicKey).toString("base64")
+          }
+        },
+        expectedSequencerAddress: sequencerAddress,
+        contractKemKeyHash: fp
+      });
+      const order203 = await signOrderEIP712({ ...testOrder, epochId: 203 }, traderWallet);
+      const env203 = sealOrder(order203, ctx, 203, DEFAULT_CHAIN_ID, DEFAULT_SETTLER_ADDRESS);
+
+      // 1. Cross-epoch replay rejected when caller specifies expectedEpochId=204
+      expect(() =>
+        unsealOrder(env203, kp.secretKey, {
+          expectedChainId: DEFAULT_CHAIN_ID,
+          expectedSettlerAddress: DEFAULT_SETTLER_ADDRESS,
+          expectedEpochId: 204
+        })
+      ).to.throw("epochId mismatch (expected 204, got 203)");
+
+      // 2. Matching expectedEpochId succeeds
+      const ok = unsealOrder(env203, kp.secretKey, {
+        expectedChainId: DEFAULT_CHAIN_ID,
+        expectedSettlerAddress: DEFAULT_SETTLER_ADDRESS,
+        expectedEpochId: 203
+      });
+      expect(ok.epochId).to.equal(203);
+
+      // 3. Forged or missing protocolVersion strictly rejected before decryption
+      const forgedProto = { ...env203, protocolVersion: "OREVEIL_FBA_V99" as any };
+      expect(() =>
+        unsealOrder(forgedProto, kp.secretKey, {
+          expectedChainId: DEFAULT_CHAIN_ID,
+          expectedSettlerAddress: DEFAULT_SETTLER_ADDRESS,
+          expectedEpochId: 203
+        })
+      ).to.throw("protocolVersion mismatch");
+
+      const missingProto = { ...env203, protocolVersion: undefined as any };
+      expect(() =>
+        unsealOrder(missingProto, kp.secretKey, {
+          expectedChainId: DEFAULT_CHAIN_ID,
+          expectedSettlerAddress: DEFAULT_SETTLER_ADDRESS,
+          expectedEpochId: 203
+        })
+      ).to.throw("protocolVersion mismatch");
     });
   });
 });

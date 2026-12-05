@@ -87,6 +87,26 @@ export function generateCbom(): CycloneDxCbom {
     },
     {
       type: "cryptographic-asset",
+      name: "ML-DSA-44",
+      version: "FIPS-204",
+      description:
+        "NIST FIPS 204 Module-Lattice-Based Digital Signature Algorithm (Dilithium-2, domain qledger-v1) used for opt-in client-side post-quantum trader order authentication.",
+      cryptoProperties: {
+        assetType: "algorithm",
+        algorithmProperties: {
+          primitive: "signature",
+          parameterSetIdentifier: "ML-DSA-44",
+          securityLevel: 2,
+          quantumSafe: true,
+          standards: ["NIST FIPS 204"],
+          keyLength: 1312, // bytes
+          signatureLength: 2420, // bytes
+          domain: "qledger-v1"
+        }
+      }
+    },
+    {
+      type: "cryptographic-asset",
       name: "ML-KEM-1024",
       version: "FIPS-203",
       description:
@@ -154,6 +174,25 @@ export function generateCbom(): CycloneDxCbom {
           standards: ["FIPS 202 (pre-standard)", "Ethereum Yellow Paper"]
         }
       }
+    },
+    {
+      type: "cryptographic-asset",
+      name: "ECDSA-secp256k1",
+      version: "SEC2-EIP712",
+      description:
+        "Classical elliptic-curve signature scheme used for L1 EVM transaction envelope signing (gated by QoreChain ML-DSA-87 EVM windows) and backward-compatible EIP-712 trader order authentication when requirePqOrderAuth=false. Explicitly excluded from L1 batch commitment anchoring.",
+      cryptoProperties: {
+        assetType: "algorithm",
+        algorithmProperties: {
+          primitive: "signature",
+          parameterSetIdentifier: "secp256k1",
+          curve: "secp256k1",
+          quantumSafe: false, // Classical ECDLP (vulnerable to Shor's algorithm)
+          standards: ["SEC 2", "EIP-712", "Ethereum Yellow Paper"],
+          keyLength: 256, // bits
+          signatureLength: 65 // bytes (r, s, v)
+        }
+      }
     }
   ];
 
@@ -186,14 +225,22 @@ export function generateCbom(): CycloneDxCbom {
     dependencies: [
       {
         ref: "oreveil",
-        dependsOn: ["ML-DSA-87", "ML-KEM-1024", "SHAKE-256", "AES-256-GCM", "Keccak-256"]
+        dependsOn: [
+          "ML-DSA-87",
+          "ML-DSA-44",
+          "ML-KEM-1024",
+          "SHAKE-256",
+          "AES-256-GCM",
+          "Keccak-256",
+          "ECDSA-secp256k1"
+        ]
       }
     ],
     properties: [
-      { name: "oreveil:security-tier", value: "NIST Level 5 (Quantum-Safe Settlement & Confidentiality)" },
+      { name: "oreveil:security-tier", value: "Hybrid Post-Quantum (NIST Level 5 Settlement & Confidentiality; Classical ECDSA Scoped to EVM Tx Envelopes & Opt-Out EIP-712 Orders)" },
       { name: "oreveil:batch-settlement-auth", value: "ML-DSA-87 (NIST FIPS 204 via 0x...0a01; zero classical batch anchoring)" },
-      { name: "oreveil:order-confidentiality", value: "ML-KEM-1024 (NIST FIPS 203) + AES-256-GCM" },
-      { name: "oreveil:trader-order-auth", value: "ML-DSA-44 (NIST FIPS 204, qledger-v1, 1312B pk / 2420B sig) & ML-DSA-87 supported; EIP-712 ECDSA backward-compatible default (blockable via requirePqOrderAuth=true)" },
+      { name: "oreveil:order-confidentiality", value: "ML-KEM-1024 (NIST FIPS 203) + AES-256-GCM (256-bit key, 96-bit IV, 128-bit tag)" },
+      { name: "oreveil:trader-order-auth", value: "ML-DSA-44 (NIST FIPS 204, qledger-v1, 1312B pk / 2420B sig) & ML-DSA-87 supported; classical ECDSA-secp256k1 (EIP-712) backward-compatible default (blockable via requirePqOrderAuth=true)" },
       { name: "oreveil:settler-precompile", value: "0x0000000000000000000000000000000000000a01" },
       { name: "oreveil:pqc-status-precompile", value: "0x0000000000000000000000000000000000000a02" }
     ]
@@ -239,14 +286,28 @@ export function main() {
   for (const comp of cbom.components) {
     const props = comp.cryptoProperties.algorithmProperties;
     const standard = (props.standards || []).join(", ") || "-";
-    const secLevel = props.securityLevel ? `Level ${props.securityLevel} (256-bit)` : "Standard";
-    const qs = props.quantumSafe ? "[YES] Safe" : "[NO] Vulnerable";
-    const dims = props.keyLength
-      ? `${props.keyLength}B pk / ${props.signatureLength || props.cipherTextLength || 0}B payload`
-      : `${props.digestLength || 0} bits`;
+    const secLevel =
+      props.securityLevel === 5
+        ? "Level 5 (256-bit)"
+        : props.securityLevel === 2
+          ? "Level 2 (FIPS-204)"
+          : props.securityLevel
+            ? `Level ${props.securityLevel}`
+            : "Standard";
+    const qs = props.quantumSafe ? "[YES] Safe" : "[NO] Classical";
+    const dims =
+      props.primitive === "authenticated-symmetric"
+        ? `${props.keyLength}-bit key / ${props.ivLength}-bit IV / ${props.tagLength}-bit tag`
+        : props.primitive === "xof"
+          ? "256-bit XOF (variable output)"
+          : props.curve === "secp256k1"
+            ? `${props.keyLength}-bit key / ${props.signatureLength || 65}B sig`
+            : props.keyLength
+              ? `${props.keyLength}B pk / ${props.signatureLength || props.cipherTextLength || 0}B payload`
+              : `${props.digestLength || 0} bits`;
 
     console.log(
-      comp.name.padEnd(16) +
+      comp.name.padEnd(18) +
       standard.padEnd(20) +
       secLevel.padEnd(18) +
       qs.padEnd(15) +
@@ -255,8 +316,8 @@ export function main() {
   }
 
   console.log("--------------------------------------------------------------------------------");
-  console.log("\n[VERDICT]: 100% of batch settlement & order ingestion algorithms are Quantum-Safe.");
-  console.log("Zero classical cryptographic vulnerabilities identified in rollup settlement.");
+  console.log("\n[VERDICT]: Hybrid PQC profile — L1 batch settlement commitments (ML-DSA-87) and confidential order envelopes (ML-KEM-1024 + AES-256-GCM) use NIST post-quantum algorithms.");
+  console.log("Classical ECDSA-secp256k1 remains present for L1 EVM tx envelopes (gated by QoreChain ML-DSA-87 EVM windows) and optional backward-compatible EIP-712 trader orders (blockable via requirePqOrderAuth=true).");
   console.log("================================================================================\n");
 }
 

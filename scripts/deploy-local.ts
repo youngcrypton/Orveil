@@ -2,11 +2,11 @@ import { ethers } from "hardhat";
 import * as crypto from "crypto";
 import { BatchSequencer } from "../sequencer/batchSequencer";
 import { generateKemKeypair } from "../client/orderClient";
+import { assertLocalHardhatChainId } from "./lib/deploymentGuards";
 import { OreVeilSettler, MockERC20, MockPQCStatus, MockPQCVerifier } from "../typechain-types";
 
 const PQC_VERIFIER_PRECOMPILE = "0x0000000000000000000000000000000000000a01";
 const PQC_STATUS_PRECOMPILE = "0x0000000000000000000000000000000000000a02";
-const LOCAL_HARDHAT_CHAIN_ID = 31337n;
 
 /**
  * Local-only Hardhat deployment helper for jury evaluation.
@@ -22,11 +22,7 @@ const LOCAL_HARDHAT_CHAIN_ID = 31337n;
  */
 async function main() {
   const network = await ethers.provider.getNetwork();
-  if (network.chainId !== LOCAL_HARDHAT_CHAIN_ID) {
-    throw new Error(
-      `deploy-local.ts is strictly restricted to local Hardhat EVM (chainId 31337); refusing chainId ${network.chainId.toString()}.`
-    );
-  }
+  assertLocalHardhatChainId(network.chainId);
 
   const [owner, sequencer, feeVault, refundAddr] = await ethers.getSigners();
   const dsaKeypair = BatchSequencer.generateKeypair(crypto.randomBytes(32));
@@ -108,3 +104,4 @@ main().catch((err) => {
   console.error("[deploy-local] FAILED:", err);
   process.exit(1);
 });
+

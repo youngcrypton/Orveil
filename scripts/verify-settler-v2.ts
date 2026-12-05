@@ -172,6 +172,8 @@ async function main() {
     contractAddress,
     expectedChainId: 9800,
     expectedDeployedBytecode,
+    expectedImmutableReferences: settlerArtifact.immutableReferences,
+    expectedLinkReferences: settlerArtifact.deployedLinkReferences,
     expectedOwner: deployment.deployerAddress,
     expectedFeeVault,
     expectedRefundAddress,

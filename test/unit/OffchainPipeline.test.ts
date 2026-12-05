@@ -1,5 +1,8 @@
 import { expect } from "chai";
 import { ethers } from "hardhat";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import {
   OffchainRollupPipeline,
   TraderIdentity,
@@ -26,10 +29,17 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
   const FUSD_TOKEN = ethers.getAddress("0x97143DCE481434C686e5c83E6D012dACfEc263CA".toLowerCase());
   const CHAIN_ID = 9800;
 
+  // Real ephemeral NIST FIPS 204 (ML-DSA-87) & FIPS 203 (ML-KEM-1024) keys so fresh clones need zero local key files
+  const testDsaKeypair = BatchSequencer.generateKeypair();
+  const testKemKeypair = generateKemKeypair();
+
   beforeEach(function () {
     registerTokenDecimals(FUSD_TOKEN, 18);
-    // Instantiate pipeline with keys from deployments/
-    pipeline = new OffchainRollupPipeline({ chainId: CHAIN_ID });
+    pipeline = new OffchainRollupPipeline({
+      dsaKeypair: testDsaKeypair,
+      kemKeypair: testKemKeypair,
+      chainId: CHAIN_ID
+    });
 
     // Setup deterministic traders with initial balances:
     // Alice: holds 10,000 fUSD (Quote token) to buy QOR
@@ -594,6 +604,129 @@ describe("Sub-Phase 3.1 Layer 2: Off-Chain Cryptographic Pipeline & Reversible S
         expect(err.message).to.include("stale or mismatched currentL1BlockNumber");
       }
       expect(staleRejected).to.be.true;
+    });
+  });
+
+  describe("Layer 7: Caller Domain Binding & Persistent Replay Protection Across Restarts", function () {
+    it("enforces expectedChainId/expectedSettlerAddress in decapsulateOrders and blocks replay intra-process and after restart", async function () {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oreveil-inbox-replay-"));
+      const inboxDbPath = path.join(tmpDir, "order-inbox.db");
+      const otherSettler = "0x2222222222222222222222222222222222222222";
+      let p1: OffchainRollupPipeline | undefined;
+      let p2: OffchainRollupPipeline | undefined;
+
+      try {
+        p1 = new OffchainRollupPipeline({
+          dsaKeypair: testDsaKeypair,
+          kemKeypair: testKemKeypair,
+          chainId: CHAIN_ID,
+          orderInboxDbPath: inboxDbPath
+        });
+        p1.initializeLedger([alice, bob]);
+
+        const ordersEpoch1: OrderParams[] = [
+          {
+            trader: alice.address,
+            baseToken: NATIVE_QOR,
+            quoteToken: FUSD_TOKEN,
+            side: "BUY",
+            amount: ethers.parseEther("10"),
+            limitPrice: ethers.parseEther("2.0"),
+            nonce: 501,
+            expiryBlock: 10500000
+          },
+          {
+            trader: bob.address,
+            baseToken: NATIVE_QOR,
+            quoteToken: FUSD_TOKEN,
+            side: "SELL",
+            amount: ethers.parseEther("10"),
+            limitPrice: ethers.parseEther("2.0"),
+            nonce: 501,
+            expiryBlock: 10500000
+          }
+        ];
+
+        // 1. Cross-settler envelope MUST be rejected by decapsulateOrders caller binding
+        const wrongSettlerEnvelopes = await p1.sealOrders(ordersEpoch1, 1, {
+          settlerAddress: otherSettler
+        });
+        let blockedCrossSettler = false;
+        try {
+          await p1.decapsulateOrders(wrongSettlerEnvelopes);
+        } catch (err: any) {
+          blockedCrossSettler = String(err?.message ?? err).includes("settlerAddress mismatch");
+        }
+        expect(blockedCrossSettler).to.be.true;
+
+        // 2. dryRun=true does NOT consume nonces in persistent inbox
+        await p1.processBatch({
+          batchId: 1,
+          epochId: 1,
+          currentL1BlockNumber: 10400000,
+          baseToken: NATIVE_QOR,
+          quoteToken: FUSD_TOKEN,
+          orders: ordersEpoch1,
+          dryRun: true
+        });
+
+        // 3. Committed batch persists consumed nonces in SQLite inbox
+        const res1 = await p1.processBatch({
+          batchId: 1,
+          epochId: 1,
+          currentL1BlockNumber: 10400000,
+          baseToken: NATIVE_QOR,
+          quoteToken: FUSD_TOKEN,
+          orders: ordersEpoch1
+        });
+        expect(res1.verifiedLocally).to.be.true;
+
+        // 4. Intra-process replay with identical (trader, nonce) MUST fail
+        let intraReplayRejected = false;
+        try {
+          await p1.processBatch({
+            batchId: 2,
+            epochId: 2,
+            currentL1BlockNumber: 10400001,
+            baseToken: NATIVE_QOR,
+            quoteToken: FUSD_TOKEN,
+            orders: ordersEpoch1
+          });
+        } catch (err: any) {
+          intraReplayRejected = String(err?.message ?? err).includes("duplicate");
+        }
+        expect(intraReplayRejected).to.be.true;
+
+        // 5. Simulate sequencer restart using the same SQLite inbox DB: replay across restart MUST still fail
+        p1.close();
+        p1 = undefined;
+        p2 = new OffchainRollupPipeline({
+          dsaKeypair: testDsaKeypair,
+          kemKeypair: testKemKeypair,
+          chainId: CHAIN_ID,
+          orderInboxDbPath: inboxDbPath
+        });
+        p2.initializeLedger([alice, bob]);
+
+        let restartReplayRejected = false;
+        try {
+          await p2.processBatch({
+            batchId: 2,
+            epochId: 2,
+            currentL1BlockNumber: 10400002,
+            baseToken: NATIVE_QOR,
+            quoteToken: FUSD_TOKEN,
+            orders: ordersEpoch1
+          });
+        } catch (err: any) {
+          restartReplayRejected = String(err?.message ?? err).includes("duplicate");
+        }
+        expect(restartReplayRejected).to.be.true;
+      } finally {
+        p1?.close();
+        p2?.close();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
     });
   });
 });

@@ -227,6 +227,19 @@ export class CanonicalOrderInbox {
     return Number(res.changes);
   }
 
+  public removeUncommittedEntries(inboxSeqs: number[]): number {
+    if (inboxSeqs.length === 0) return 0;
+    const stmt = this.db.prepare(
+      `DELETE FROM l2_order_inbox WHERE inbox_seq = ? AND chain_id = ? AND settler_address = ? AND committed_batch_id IS NULL`
+    );
+    let removed = 0;
+    for (const seq of inboxSeqs) {
+      const res = stmt.run(seq, this.chainId, this.settlerAddress);
+      removed += Number(res.changes);
+    }
+    return removed;
+  }
+
   public close(): void {
     this.db.close();
   }

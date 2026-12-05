@@ -311,6 +311,171 @@ export function loadSequencerKeypair(explicitKeyPath?: string): SequencerKeypair
   };
 }
 
+export interface DepositCandidateWithBlock {
+  trader: string;
+  asset: string;
+  amount: bigint;
+  blockNumber: number;
+}
+
+export interface VerifiedDepositCutoffSnapshot<
+  T extends { blockNumber: number } = DepositCandidateWithBlock
+> {
+  cutoffBlockNumber: number;
+  cutoffBlockHash: string;
+  lastDepositCutoffBlock: number;
+  observedTipBefore: number;
+  observedTipAfter: number;
+  includedDeposits: T[];
+  deferredDeposits: T[];
+}
+
+/**
+ * Resolves a verified, reorg-checked deposit cutoff snapshot guaranteeing:
+ * 1. Monotonicity: cutoffBlockNumber >= lastDepositCutoffBlock.
+ * 2. Snapshot atomicity: (blockNumber, blockHash) fetched together and re-verified after deposit loading.
+ * 3. Deposit window alignment: includedDeposits lie strictly in (lastDepositCutoffBlock, cutoffBlockNumber];
+ *    deposits mined above cutoffBlockNumber (e.g. at tip or mid-preparation) are deferred cleanly.
+ * 4. Settlement inequality: observedTipAfter > cutoffBlockNumber (matching OreVeilSettler cutoff < block.number).
+ */
+export async function resolveVerifiedDepositCutoffSnapshot<
+  T extends { blockNumber: number } = DepositCandidateWithBlock
+>(options: {
+  provider: ethers.Provider;
+  settlerAddress: string;
+  onChainLastCutoffBlock?: number;
+  requiredDepositBlocks?: number[];
+  fetchCandidateDeposits?: () => Promise<T[]>;
+  waitForSettlementBlock?: boolean;
+  maxWaitAttempts?: number;
+  pollIntervalMs?: number;
+  sleepFn?: (ms: number) => Promise<void>;
+}): Promise<VerifiedDepositCutoffSnapshot<T>> {
+  const provider = options.provider;
+  const settler = OreVeilSettler__factory.connect(options.settlerAddress, provider);
+
+  const onChainLastCutoff =
+    options.onChainLastCutoffBlock !== undefined
+      ? options.onChainLastCutoffBlock
+      : Number(await settler.lastDepositCutoffBlock());
+  if (!Number.isInteger(onChainLastCutoff) || onChainLastCutoff < 0) {
+    throw new Error(`CUTOFF_INVALID_STATE: invalid onChainLastCutoffBlock ${onChainLastCutoff}`);
+  }
+
+  const tipBefore = await provider.getBlockNumber();
+  if (!Number.isInteger(tipBefore) || tipBefore < 0) {
+    throw new Error(`CUTOFF_RPC_UNAVAILABLE: invalid provider.getBlockNumber() result ${tipBefore}`);
+  }
+  if (tipBefore < onChainLastCutoff) {
+    throw new Error(
+      `CUTOFF_STALE_RPC_TIP: provider tip #${tipBefore} is behind on-chain lastDepositCutoffBlock #${onChainLastCutoff}`
+    );
+  }
+
+  const reqBlocks = (options.requiredDepositBlocks ?? []).filter((b) => Number.isInteger(b) && b > 0);
+  for (const b of reqBlocks) {
+    if (b <= onChainLastCutoff) {
+      throw new Error(
+        `CUTOFF_DEPOSIT_BELOW_PREV_CUTOFF: required deposit block #${b} <= lastDepositCutoffBlock #${onChainLastCutoff}`
+      );
+    }
+    if (b > tipBefore) {
+      throw new Error(
+        `CUTOFF_STALE_RPC_TIP: required deposit block #${b} exceeds provider tip #${tipBefore}`
+      );
+    }
+  }
+  const maxRequiredBlock = reqBlocks.length > 0 ? Math.max(...reqBlocks) : 0;
+  const lagSafeTip = tipBefore > 0 ? tipBefore - 1 : 0;
+  const cutoffBlockNumber = Math.max(onChainLastCutoff, lagSafeTip, maxRequiredBlock);
+
+  const initialBlk = await provider.getBlock(cutoffBlockNumber);
+  if (
+    !initialBlk ||
+    initialBlk.number === undefined ||
+    Number(initialBlk.number) !== cutoffBlockNumber ||
+    !initialBlk.hash ||
+    !/^0x[0-9a-fA-F]{64}$/.test(initialBlk.hash) ||
+    (cutoffBlockNumber > 0 && initialBlk.hash.toLowerCase() === ethers.ZeroHash)
+  ) {
+    throw new Error(
+      `CUTOFF_BLOCK_UNAVAILABLE: missing or inconsistent header for cutoff block #${cutoffBlockNumber}`
+    );
+  }
+
+  const includedDeposits: T[] = [];
+  const deferredDeposits: T[] = [];
+  if (options.fetchCandidateDeposits) {
+    const candidates = await options.fetchCandidateDeposits();
+    for (const d of candidates) {
+      if (!Number.isInteger(d.blockNumber) || d.blockNumber < 0) {
+        throw new Error(`CUTOFF_INVALID_DEPOSIT_BLOCK: ${d.blockNumber}`);
+      }
+      if (d.blockNumber <= onChainLastCutoff) {
+        // Already covered by earlier finalized cutoff window; skip cleanly
+        continue;
+      }
+      if (d.blockNumber <= cutoffBlockNumber) {
+        includedDeposits.push(d);
+      } else {
+        deferredDeposits.push(d);
+      }
+    }
+  }
+
+  const sleepFn =
+    options.sleepFn ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const maxWaitAttempts = options.waitForSettlementBlock ? (options.maxWaitAttempts ?? 6) : 0;
+  const pollIntervalMs = options.pollIntervalMs ?? 500;
+
+  let tipAfter = tipBefore;
+  for (let attempt = 0; attempt <= maxWaitAttempts; attempt++) {
+    tipAfter = await provider.getBlockNumber();
+    if (!Number.isInteger(tipAfter) || tipAfter < tipBefore) {
+      throw new Error(
+        `CUTOFF_RPC_REGRESSION: block number moved backwards (${tipBefore} -> ${tipAfter})`
+      );
+    }
+
+    const confirmBlk = await provider.getBlock(cutoffBlockNumber);
+    if (
+      !confirmBlk ||
+      confirmBlk.number === undefined ||
+      Number(confirmBlk.number) !== cutoffBlockNumber ||
+      !confirmBlk.hash
+    ) {
+      throw new Error(
+        `CUTOFF_BLOCK_UNAVAILABLE: failed stability check for cutoff block #${cutoffBlockNumber}`
+      );
+    }
+    if (confirmBlk.hash.toLowerCase() !== initialBlk.hash.toLowerCase()) {
+      throw new Error(
+        `CUTOFF_REORG_DETECTED: cutoff block #${cutoffBlockNumber} hash changed (${initialBlk.hash} -> ${confirmBlk.hash})`
+      );
+    }
+
+    if (tipAfter > cutoffBlockNumber) {
+      return {
+        cutoffBlockNumber,
+        cutoffBlockHash: initialBlk.hash,
+        lastDepositCutoffBlock: onChainLastCutoff,
+        observedTipBefore: tipBefore,
+        observedTipAfter: tipAfter,
+        includedDeposits,
+        deferredDeposits
+      };
+    }
+
+    if (attempt < maxWaitAttempts) {
+      await sleepFn(pollIntervalMs);
+    }
+  }
+
+  throw new Error(
+    `CUTOFF_AWAITING_NEXT_BLOCK: cutoff block #${cutoffBlockNumber} is not strictly behind current tip #${tipAfter} (OreVeilSettler requires depositCutoffBlockNumber < block.number)`
+  );
+}
+
 /**
  * Synchronizes with Diana Testnet and constructs Batch #2 carrying an active withdrawal root.
  */
@@ -321,6 +486,10 @@ export async function prepareBatch2Payload(options?: {
   feeVault?: string;
   depositCutoff?: { blockNumber: number | bigint; blockHash: string };
   customSequencerKey?: SequencerKeypair;
+  waitForSettlementBlock?: boolean;
+  maxWaitAttempts?: number;
+  pollIntervalMs?: number;
+  sleepFn?: (ms: number) => Promise<void>;
 }): Promise<Batch2Commitment> {
   const provider =
     options?.provider ||
@@ -384,15 +553,18 @@ export async function prepareBatch2Payload(options?: {
 
   let resolvedCutoff = options?.depositCutoff;
   if (!resolvedCutoff && !isHistoricalV1) {
-    try {
-      const latestBlkNum = await provider.getBlockNumber();
-      const latestBlk = await provider.getBlock(latestBlkNum);
-      if (latestBlk?.hash) {
-        resolvedCutoff = { blockNumber: latestBlkNum, blockHash: latestBlk.hash };
-      }
-    } catch {
-      resolvedCutoff = undefined;
-    }
+    const snap = await resolveVerifiedDepositCutoffSnapshot({
+      provider,
+      settlerAddress,
+      waitForSettlementBlock: options?.waitForSettlementBlock ?? true,
+      maxWaitAttempts: options?.maxWaitAttempts ?? 6,
+      pollIntervalMs: options?.pollIntervalMs ?? 500,
+      sleepFn: options?.sleepFn
+    });
+    resolvedCutoff = {
+      blockNumber: snap.cutoffBlockNumber,
+      blockHash: snap.cutoffBlockHash
+    };
   }
 
   const v2PostAccountCount = isHistoricalV1 ? 0 : 1;

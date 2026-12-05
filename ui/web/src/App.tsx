@@ -93,15 +93,15 @@ export function App() {
           <CardHeader>
             <div className="flex items-center justify-between gap-2">
               <CardTitle>{activeNav.label} Workspace</CardTitle>
-              <Badge variant="warning">Scheduled Next Stage</Badge>
+              <Badge variant="warning">Planned / Preview Endpoints Only</Badge>
             </div>
             <CardDescription>
-              Typed API client methods for <code className="tabular-nums-mono text-[12px]">{activeNav.endpointSummary}</code> are ready in <code className="tabular-nums-mono text-[12px]">ui/web/src/lib/api.ts</code>.
+              Local simulation preview endpoints <code className="tabular-nums-mono text-[12px]">{activeNav.endpointSummary}</code> are exposed by <code className="tabular-nums-mono text-[12px]">ui/server.ts</code> with typed schemas in <code className="tabular-nums-mono text-[12px]">ui/web/src/lib/api.ts</code>.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3 text-[13px] text-[var(--text-secondary)]">
             <p>
-              Stage 4B covers Overview &amp; Settlement Workbench shell architecture. {activeNav.label} will be implemented in the next stage.
+              This workspace view is intentionally a non-interactive placeholder in the current console. Use the read-only workspaces, CLI tools, or local preview endpoints for sealing and FBA simulation.
             </p>
             <div>
               <Button type="button" variant="secondary" size="sm" onClick={() => setActiveWorkspace("overview")}>

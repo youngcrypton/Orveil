@@ -1646,5 +1646,202 @@ describe("Stage 5B: UI Server Watchtower Integrity & Receipt Verifier Correctnes
       expect(prunedUnbondRep.valid).to.equal(false);
       expect(prunedUnbondRep.summary.caveats.join(" ")).to.include("HISTORICAL_ROTATED_OR_UNBONDED_UNVERIFIED_ARCHIVAL");
     });
+
+    it("enforces HTTP 400 validation on /api/sandbox/* routes and maintains ui/public asset parity", async () => {
+      const dir = makeTempDir();
+      await withServer({ deploymentsDir: dir }, async (port) => {
+        // 1. Valid seal-preview request returns 200 matching SealPreviewResponse schema
+        const okSeal = await httpRequestJson(
+          port,
+          "POST",
+          "/api/sandbox/seal-preview",
+          JSON.stringify({ side: "BUY", amount: 5, limitPrice: 2.5, epochId: 7, orderNonce: 3 })
+        );
+        expect(okSeal.status).to.equal(200);
+        expect(okSeal.body.mode).to.equal("LOCAL_SANDBOX_NO_BROADCAST");
+        expect(okSeal.body.roundTripVerified).to.equal(true);
+        expect(okSeal.body.dimensions.mlKem1024CiphertextBytes).to.equal(1568);
+        expect(okSeal.body.dimensions.mlDsa44PublicKeyBytes).to.equal(1312);
+        expect(okSeal.body.dimensions.mlDsa44SignatureBytes).to.equal(2420);
+        expect(okSeal.body.envelopePreview.chainId).to.equal(DIANA_CHAIN_ID);
+        expect(okSeal.body.envelopePreview.settlerAddress.toLowerCase()).to.equal(V2_SETTLER_ADDRESS.toLowerCase());
+
+        // 2. Invalid seal-preview inputs strictly return HTTP 400 (never 500)
+        const invalidSealPayloads = [
+          "{}",
+          JSON.stringify({ side: "INVALID", amount: 5, limitPrice: 2.5 }),
+          JSON.stringify({ side: "BUY", amount: -1, limitPrice: 2.5 }),
+          JSON.stringify({ side: "BUY", amount: "1.1234567890123456789", limitPrice: 2.5 }),
+          JSON.stringify({ side: "BUY", amount: 5, limitPrice: 0 }),
+          JSON.stringify({ side: "BUY", amount: 5, limitPrice: 2.5, epochId: 0 }),
+          JSON.stringify({ side: "BUY", amount: 5, limitPrice: 2.5, orderNonce: -2 }),
+          JSON.stringify(["not-an-object"])
+        ];
+        for (const payload of invalidSealPayloads) {
+          const res = await httpRequestJson(port, "POST", "/api/sandbox/seal-preview", payload);
+          expect(res.status, `Expected HTTP 400 for seal payload: ${payload}`).to.equal(400);
+          expect(res.body.error).to.be.a("string").and.not.be.empty;
+        }
+
+        // 3. Valid clear-preview (empty object -> default demo book, plus custom order list)
+        const okDefaultClear = await httpRequestJson(port, "POST", "/api/sandbox/clear-preview", "{}");
+        expect(okDefaultClear.status).to.equal(200);
+        expect(okDefaultClear.body.mode).to.equal("LOCAL_FBA_SIMULATOR_DEMO_DATA");
+        expect(okDefaultClear.body.fillsCount).to.be.greaterThan(0);
+        expect(Array.isArray(okDefaultClear.body.curve)).to.equal(true);
+        expect(Array.isArray(okDefaultClear.body.fills)).to.equal(true);
+
+        const okCustomClear = await httpRequestJson(
+          port,
+          "POST",
+          "/api/sandbox/clear-preview",
+          JSON.stringify({
+            orders: [
+              { side: "BUY", amount: 4, limitPrice: 3.1 },
+              { side: "SELL", amount: 4, limitPrice: 3.0 }
+            ]
+          })
+        );
+        expect(okCustomClear.status).to.equal(200);
+        expect(okCustomClear.body.fillsCount).to.equal(2);
+
+        // 4. Invalid clear-preview inputs strictly return HTTP 400 (never 500)
+        const tooManyOrders = Array.from({ length: 25 }, () => ({ side: "BUY", amount: 1, limitPrice: 2 }));
+        const invalidClearPayloads = [
+          JSON.stringify({ orders: [] }),
+          JSON.stringify({ orders: "not-an-array" }),
+          JSON.stringify({ orders: [{ side: "HOLD", amount: 5, limitPrice: 2 }] }),
+          JSON.stringify({ orders: [{ side: "BUY", amount: 0, limitPrice: 2 }] }),
+          JSON.stringify({ orders: [{ side: "SELL", amount: 1, limitPrice: -4 }] }),
+          JSON.stringify({ orders: tooManyOrders }),
+          JSON.stringify(["not-an-object"])
+        ];
+        for (const payload of invalidClearPayloads) {
+          const res = await httpRequestJson(port, "POST", "/api/sandbox/clear-preview", payload);
+          expect(res.status, `Expected HTTP 400 for clear payload: ${payload}`).to.equal(400);
+          expect(res.body.error).to.be.a("string").and.not.be.empty;
+        }
+      });
+
+      // 5. Built ui/public/ asset parity check
+      const publicDir = path.join(process.cwd(), "ui", "public");
+      const htmlPath = path.join(publicDir, "index.html");
+      expect(fs.existsSync(htmlPath)).to.equal(true);
+      expect(fs.existsSync(path.join(publicDir, "app.js"))).to.equal(true);
+      expect(fs.existsSync(path.join(process.cwd(), "assets", "brand", "oreveil-logo-only.jpg"))).to.equal(true);
+
+      const html = fs.readFileSync(htmlPath, "utf8");
+      const jsMatch = html.match(/src="\/react-assets\/([^"]+\.js)"/);
+      const cssMatch = html.match(/href="\/react-assets\/([^"]+\.css)"/);
+      expect(jsMatch, "index.html missing JS bundle reference").to.not.be.null;
+      expect(cssMatch, "index.html missing CSS bundle reference").to.not.be.null;
+
+      const builtJsPath = path.join(publicDir, "react-assets", jsMatch![1]);
+      const builtCssPath = path.join(publicDir, "react-assets", cssMatch![1]);
+      expect(fs.existsSync(builtJsPath)).to.equal(true);
+      expect(fs.existsSync(builtCssPath)).to.equal(true);
+
+      const builtJs = fs.readFileSync(builtJsPath, "utf8");
+      expect(builtJs).to.include("Planned / Preview Endpoints Only");
+      expect(builtJs).to.not.include("Scheduled Next Stage");
+    });
+
+    it("retries transient cold-start read-only failures on /api/overview and /api/watchtower without retrying 4xx", async () => {
+      const dir = makeTempDir();
+      let blockCalls = 0;
+      const { receipt, settleCalldata } = createSignedTestReceipt({ batchId: 1 });
+      const baseProvider = makeMockL1Provider(receipt, settleCalldata);
+      const bondWei = ethers.parseEther("10");
+      const liabWei = ethers.parseEther("0.01");
+      const flakyProvider = {
+        ...baseProvider,
+        getBalance: async () => bondWei + liabWei,
+        getBlockNumber: async () => {
+          blockCalls++;
+          if (blockCalls === 1) {
+            const err: any = new Error("getaddrinfo ENOTFOUND evm-testnet.qore.host");
+            err.code = "ENOTFOUND";
+            throw err;
+          }
+          return baseProvider.getBlockNumber();
+        },
+        call: async (tx: { to?: string; data?: string; blockTag?: number | string }) => {
+          const data = String(tx.data || "0x");
+          const fn = SETTLER_IFACE.parseTransaction({ data });
+          if (fn) {
+            switch (fn.name) {
+              case "latestBatchId": return SETTLER_IFACE.encodeFunctionResult("latestBatchId", [1n]);
+              case "latestStateRoot": return SETTLER_IFACE.encodeFunctionResult("latestStateRoot", [receipt.newStateRoot]);
+              case "sequencerRefundAddress": return SETTLER_IFACE.encodeFunctionResult("sequencerRefundAddress", [receipt.sequencerAddress]);
+              case "sequencerBond": return SETTLER_IFACE.encodeFunctionResult("sequencerBond", [bondWei]);
+              case "sequencerKemKeyHash": return SETTLER_IFACE.encodeFunctionResult("sequencerKemKeyHash", [h32("kem")]);
+              case "trustedFeeVault": return SETTLER_IFACE.encodeFunctionResult("trustedFeeVault", [receipt.feeVault]);
+              case "livenessTimeout": return SETTLER_IFACE.encodeFunctionResult("livenessTimeout", [3600n]);
+              case "lastSequencerActivityTime": return SETTLER_IFACE.encodeFunctionResult("lastSequencerActivityTime", [1800000000n]);
+              case "rotationPending": return SETTLER_IFACE.encodeFunctionResult("rotationPending", [false]);
+              case "totalNativeDeposited": return SETTLER_IFACE.encodeFunctionResult("totalNativeDeposited", [ethers.parseEther("0.02")]);
+              case "totalNativeWithdrawn": return SETTLER_IFACE.encodeFunctionResult("totalNativeWithdrawn", [ethers.parseEther("0.01")]);
+              case "totalUserLiabilitiesNative": return SETTLER_IFACE.encodeFunctionResult("totalUserLiabilitiesNative", [liabWei]);
+              case "getDepositLogLength": return SETTLER_IFACE.encodeFunctionResult("getDepositLogLength", [0n]);
+              case "lastDepositCutoffBlock": return SETTLER_IFACE.encodeFunctionResult("lastDepositCutoffBlock", [100n]);
+            }
+          }
+          return (baseProvider as any).call(tx);
+        }
+      };
+
+      const fetchAttempts: Record<string, number> = {};
+      const flakyFetch = async (url: string) => {
+        fetchAttempts[url] = (fetchAttempts[url] ?? 0) + 1;
+        if (url.includes("/status") && fetchAttempts[url] === 1) {
+          throw new Error("fetch failed");
+        }
+        if (url.includes("/rdk/v1/params")) {
+          const err: any = new Error("HTTP 404 from " + url);
+          err.name = "HttpStatusError";
+          err.status = 404;
+          throw err;
+        }
+        if (url.includes("/status")) {
+          return {
+            result: {
+              node_info: { network: "qorechain-diana" },
+              sync_info: {
+                latest_block_height: "11288821",
+                latest_block_hash: "aa".repeat(32),
+                latest_block_time: "2026-12-04T22:00:00Z",
+                catching_up: false
+              }
+            }
+          };
+        }
+        return { found: false };
+      };
+
+      await withServer(
+        {
+          deploymentsDir: dir,
+          provider: flakyProvider as any,
+          fetchJson: flakyFetch,
+          readRetryMaxAttempts: 3,
+          readRetryBaseDelayMs: 1
+        },
+        async (port) => {
+          const ov = await httpRequestJson(port, "GET", "/api/overview");
+          expect(ov.status).to.equal(200);
+          expect(blockCalls).to.equal(2);
+          expect(ov.body.custody.solvencyExact).to.equal(true);
+
+          const wt = await httpRequestJson(port, "GET", "/api/watchtower");
+          expect(wt.status).to.equal(200);
+          expect(wt.body.publicVerification.cometLive.reachable).to.equal(true);
+          expect(wt.body.publicVerification.cometLive.latestBlockHeight).to.equal(11288821);
+          const statusUrl = Object.keys(fetchAttempts).find((u) => u.includes("/status"))!;
+          expect(fetchAttempts[statusUrl]).to.equal(2);
+          const rdkUrl = Object.keys(fetchAttempts).find((u) => u.includes("/rdk/v1/params"))!;
+          expect(fetchAttempts[rdkUrl]).to.equal(1);
+        }
+      );
+    });
   });
 });

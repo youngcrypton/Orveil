@@ -1942,7 +1942,12 @@ export class OreVeilWatchtower {
     toBlock?: number
   ): Promise<ParsedBatchSettledEvent[]> {
     const start = fromBlock ?? this.syncedBlock;
-    const end = toBlock ?? (await this.provider.getBlockNumber());
+    const end =
+      toBlock ??
+      (await this.callRpcWithRetry(
+        () => this.provider.getBlockNumber(),
+        "syncBatchEvents.getBlockNumber"
+      ));
 
     if (start > end) {
       return Array.from(this.batches.values()).sort((a, b) => a.batchId - b.batchId);
@@ -1953,7 +1958,10 @@ export class OreVeilWatchtower {
 
     for (let current = start; current <= end; current += this.chunkSize) {
       const chunkEnd = Math.min(current + this.chunkSize - 1, end);
-      const rawEvents = await this.settlerContract.queryFilter(filter, current, chunkEnd);
+      const rawEvents = await this.callRpcWithRetry(
+        () => this.settlerContract.queryFilter(filter, current, chunkEnd),
+        `syncBatchEvents.queryFilter(${current}..${chunkEnd})`
+      );
 
       for (const log of rawEvents) {
         const parsed = this.parseLog(log);
@@ -6724,6 +6732,43 @@ export function buildWatchtowerCliConfig(opts?: {
 }): WatchtowerConfig {
   const env = opts?.env ?? process.env;
   const argv = opts?.argv ?? [];
+  const allowedBooleanFlags = new Set(["--once", "--health"]);
+  const allowedValueFlags = new Set([
+    "--db",
+    "--chunk-size",
+    "--max-chunks",
+    "--max-anchor-chunks",
+    "--poll-interval",
+    "--stall-threshold-ms",
+    "--degraded-threshold",
+    "--health-interval-ms",
+    "--max-rpc-rps",
+    "--rpc-batch-size"
+  ]);
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (allowedBooleanFlags.has(token)) {
+      continue;
+    }
+    if (allowedValueFlags.has(token)) {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("--") || next.trim() === "") {
+        throw new Error(`OreVeilWatchtower: ${token} requires a non-empty value`);
+      }
+      i += 1;
+      continue;
+    }
+    const eqIdx = token.indexOf("=");
+    if (eqIdx > 0 && allowedValueFlags.has(token.slice(0, eqIdx))) {
+      const val = token.slice(eqIdx + 1).trim();
+      if (!val) {
+        throw new Error(`OreVeilWatchtower: ${token.slice(0, eqIdx)} requires a non-empty value`);
+      }
+      continue;
+    }
+    throw new Error(`OreVeilWatchtower: unknown CLI argument "${token}"`);
+  }
+
   const parseCliInt = (flag: string): number | undefined => {
     for (let i = 0; i < argv.length; i++) {
       if (argv[i] === flag && argv[i + 1] !== undefined) {
@@ -6731,6 +6776,25 @@ export function buildWatchtowerCliConfig(opts?: {
       }
       if (argv[i].startsWith(`${flag}=`)) {
         return Number(argv[i].slice(flag.length + 1));
+      }
+    }
+    return undefined;
+  };
+  const parseCliString = (flag: string): string | undefined => {
+    for (let i = 0; i < argv.length; i++) {
+      if (argv[i] === flag) {
+        const next = argv[i + 1];
+        if (next === undefined || next.startsWith("--") || next.trim() === "") {
+          throw new Error(`OreVeilWatchtower: ${flag} requires a non-empty value`);
+        }
+        return next.trim();
+      }
+      if (argv[i].startsWith(`${flag}=`)) {
+        const val = argv[i].slice(flag.length + 1).trim();
+        if (!val) {
+          throw new Error(`OreVeilWatchtower: ${flag} requires a non-empty value`);
+        }
+        return val;
       }
     }
     return undefined;
@@ -6779,6 +6843,7 @@ export function buildWatchtowerCliConfig(opts?: {
     return n;
   };
 
+  const dbCli = parseCliString("--db");
   const chunkSizeCli = parseCliInt("--chunk-size");
   const chunkSizeEnv = env.OREVEIL_WATCHTOWER_CHUNK_SIZE?.trim();
   const chunkSize =
@@ -6899,7 +6964,11 @@ export function buildWatchtowerCliConfig(opts?: {
     rpcRetryBaseDelayMs,
     maxRpcRequestsPerSecond,
     rpcBlockBatchSize,
-    dbPath: env.OREVEIL_WATCHTOWER_DB?.trim() || path.join(deploymentsDir, "watchtower-v2.db"),
+    dbPath:
+      dbCli ??
+      (env.OREVEIL_WATCHTOWER_DB?.trim() || undefined) ??
+      (env.OREVEIL_WATCHTOWER_DB_PATH?.trim() || undefined) ??
+      path.join(deploymentsDir, "watchtower-v2.db"),
     feeVault: env.OREVEIL_FEE_VAULT?.trim() || undefined,
     sequencerBondWei: contractVersion === "V2_ACTIVE" ? ethers.parseEther("10.0") : 0n,
     cometClient: restUrl ? new CosmosRestCometBftClient(restUrl) : new HttpCometBftClient(cometRpcUrl),

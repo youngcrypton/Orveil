@@ -23,6 +23,7 @@ import {
   computeCometBftHeaderHash,
   encodeCanonicalVoteSignBytes
 } from "../../sequencer/depositIngestor";
+import { withTransientReadRetry } from "../../scripts/lib/deploymentGuards";
 
 interface MockVal {
   address: string;
@@ -205,10 +206,10 @@ describe("Sub-Phase 4.1: Watchtower Replay Service & Verification Suite (Zero Mo
   // =========================================================================
   describe("Dimension 1: Diana L1 Connectivity & Batch Event Ingestion", function () {
     it("D1-1: should connect to live Diana RPC and assert chain ID 9800 with active block height", async function () {
-      const network = await watchtower.provider.getNetwork();
+      const network = await withTransientReadRetry(() => watchtower.provider.getNetwork());
       expect(Number(network.chainId)).to.equal(DEFAULT_DIANA_CHAIN_ID);
 
-      const blockNumber = await watchtower.provider.getBlockNumber();
+      const blockNumber = await withTransientReadRetry(() => watchtower.provider.getBlockNumber());
       expect(blockNumber).to.be.greaterThan(10494000);
     });
 

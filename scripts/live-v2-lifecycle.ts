@@ -8,7 +8,7 @@ import { OffchainRollupPipeline, DEFAULT_SETTLER_V2_ADDRESS } from "./lib/offcha
 import { AccountLedger } from "../sequencer/matchingEngine";
 import { simulateBatchSettlement, assertBatchReadyForBroadcast } from "./lib/dryRunSimulation";
 import { broadcastBatchSettlement } from "./lib/liveBroadcast";
-import { WithdrawalTree } from "./lib/withdrawalTreePipeline";
+import { WithdrawalTree, resolveVerifiedDepositCutoffSnapshot } from "./lib/withdrawalTreePipeline";
 import { executeWithdrawalOnChain } from "./lib/merkleWithdrawalEgress";
 import { OreVeilSettler__factory } from "../typechain-types/factories/contracts/OreVeilSettler__factory";
 
@@ -176,16 +176,16 @@ export async function runV2CustodyLifecycle(options: V2LifecycleOptions = {}) {
       });
     }
 
-    const latestBlockNum = await provider.getBlockNumber();
-    // Use latestBlockNum - 1 when strictly above maxDepositBlock so EVM BLOCKHASH(cutoffBlockNum) is non-zero even in same-block staticCalls.
-    const cutoffBlockNum =
-      latestBlockNum > maxDepositBlock && latestBlockNum > 0
-        ? latestBlockNum - 1
-        : Math.max(latestBlockNum, maxDepositBlock);
-    const cutoffBlock = await provider.getBlock(cutoffBlockNum);
-    if (!cutoffBlock?.hash) {
-      throw new Error(`Unable to resolve block hash for depositCutoff block #${cutoffBlockNum}`);
-    }
+    const snap = await resolveVerifiedDepositCutoffSnapshot({
+      provider,
+      settlerAddress,
+      requiredDepositBlocks: maxDepositBlock > 0 ? [maxDepositBlock] : [],
+      waitForSettlementBlock: true,
+      maxWaitAttempts: 6,
+      pollIntervalMs: 400
+    });
+    const cutoffBlockNum = snap.cutoffBlockNumber;
+    const cutoffBlock = { hash: snap.cutoffBlockHash };
 
     const pipeline = new OffchainRollupPipeline({
       chainId,

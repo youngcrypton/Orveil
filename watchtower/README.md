@@ -37,23 +37,33 @@ An unavailable RPC endpoint sets `observedNetworkTip = null`, `remainingLagBlock
 | Command | Purpose |
 |---|---|
 | `npm run watchtower:health` | Read-only status check (`--health`); prints `WatchtowerReport` JSON and exits. |
-| `npm run watchtower:once -- --chunk-size 250 --max-anchor-chunks 2 --max-chunks 2` | Bounded one-shot backward-anchoring / forward-sync pass; exits cleanly when budget completes. |
+| `npm run watchtower:once -- --db ./tmp-wt.db --chunk-size 100 --max-anchor-chunks 1 --max-chunks 1` | Isolated bounded one-shot pass on a custom SQLite file (leaves production `deployments/watchtower-v2.db` untouched). |
 | `npm run watchtower:daemon` | Starts continuous polling daemon (`startDaemon()`). |
 
 ### Supported Flags & Environment Variables
 
 | CLI Flag | Environment Variable | Default | Description |
 |---|---|---|---|
+| `--db <path>` | `OREVEIL_WATCHTOWER_DB` | `deployments/watchtower-v2.db` | Watchtower SQLite DB path (`--db` takes precedence over `OREVEIL_WATCHTOWER_DB`) |
 | `--chunk-size <n>` | `OREVEIL_WATCHTOWER_CHUNK_SIZE` | `500` | Blocks per atomic chunk |
 | `--max-chunks <n>` | `OREVEIL_WATCHTOWER_MAX_CHUNKS` | unlimited | Max total chunks per `--once` / pass |
 | `--max-anchor-chunks <n>` | `OREVEIL_WATCHTOWER_MAX_ANCHOR_CHUNKS` | unlimited | Max backward-anchoring chunks per pass |
 | `--max-rpc-rps <n>` | `OREVEIL_WATCHTOWER_MAX_RPC_RPS` | unlimited | Serialized RPC rate limit |
+| `--rpc-batch-size <n>` | `OREVEIL_WATCHTOWER_RPC_BATCH_SIZE` | `25` | Blocks fetched per JSON-RPC batch |
 | `--poll-interval <ms>` | `OREVEIL_WATCHTOWER_POLL_INTERVAL_MS` | `10000` | Daemon poll interval (ms) |
 | `--stall-threshold-ms <ms>` | `OREVEIL_WATCHTOWER_STALL_THRESHOLD_MS` | `120000` | Tip-stall threshold before `DEGRADED` |
 | `--degraded-threshold <n>` | `OREVEIL_WATCHTOWER_DEGRADED_THRESHOLD` | `3` | Consecutive RPC failures before `DEGRADED` |
 | `--health-interval-ms <ms>` | `OREVEIL_WATCHTOWER_HEALTH_INTERVAL_MS` | `60000` | Periodic `[Watchtower:HEALTH]` log interval |
 
-All numeric flags/env vars are strictly validated and fail closed on invalid values.
+Endpoint and protocol environment variables read by `buildWatchtowerCliConfig()`:
+
+- `DIANA_RPC_URL` (default `https://evm-testnet.qore.host`)
+- `DIANA_COMET_RPC` (default `https://rpc-testnet.qore.host`) and optional `DIANA_COSMOS_REST` (switches from `HttpCometBftClient` to `CosmosRestCometBftClient`)
+- `OREVEIL_SETTLER_V2_ADDRESS` (defaults to `deployments/diana-v2.json` `contractAddress`)
+- `OREVEIL_START_BLOCK` (defaults to `deployments/diana-v2.json` `blockNumber`)
+- `OREVEIL_FEE_VAULT`, `OREVEIL_COMET_CHECKPOINT_PATH`, `OREVEIL_WATCHTOWER_RPC_RETRIES`, `OREVEIL_WATCHTOWER_RPC_RETRY_DELAY_MS`
+
+All numeric flags/env vars and `--db` fail closed on empty or invalid values.
 
 ---
 

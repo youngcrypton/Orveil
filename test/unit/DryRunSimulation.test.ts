@@ -30,9 +30,15 @@ import {
   encodeBatchDA,
   createCanonicalEmptyBatchPayload
 } from "../../sequencer/batchEncoding";
+import {
+  assertProviderRejectsBroadcast,
+  createReadOnlyGuardProvider,
+  installReadOnlyEnvGuard
+} from "../helpers/readOnlyOperatorGuard";
 
 describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero Mocks)", function () {
   this.timeout(90000); // 90 seconds for live network assertions
+  installReadOnlyEnvGuard();
 
   let provider: JsonRpcProvider;
   let sequencerKeypair: SequencerKeypair;
@@ -46,7 +52,8 @@ describe("Sub-Phase 3.1 Layer 4: Dry-Run Pre-Flight Staticcall Simulation (Zero 
   let isStage4DeployedOnDiana = false;
 
   before(async function () {
-    provider = new ethers.JsonRpcProvider(DEFAULT_DIANA_RPC);
+    provider = createReadOnlyGuardProvider(new ethers.JsonRpcProvider(DEFAULT_DIANA_RPC));
+    await assertProviderRejectsBroadcast(provider);
 
     // Verify RPC connectivity
     const network = await provider.getNetwork();

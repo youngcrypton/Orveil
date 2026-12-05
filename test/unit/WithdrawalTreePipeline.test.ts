@@ -27,20 +27,29 @@ import {
   ML_DSA_87_SIGNATURE_LENGTH,
   pqVerify
 } from "@qorechain/qoresign";
+import {
+  assertProviderRejectsBroadcast,
+  createReadOnlyGuardProvider,
+  installReadOnlyEnvGuard
+} from "../helpers/readOnlyOperatorGuard";
 
 dotenv.config();
 
 describe("Sub-Phase 3.2 Layer 2: Off-Chain Merkle Withdrawal Tree Pipeline & Batch #2 Quantum Anchor (Zero Mocks)", function () {
   this.timeout(90000); // 90s for live Diana network operations
+  installReadOnlyEnvGuard();
 
   let provider: JsonRpcProvider;
   let onChainLatestBatchId: number;
   let onChainLatestStateRoot: string;
 
   before(async function () {
-    provider = new ethers.JsonRpcProvider(DEFAULT_DIANA_RPC, undefined, {
-      staticNetwork: ethers.Network.from(DIANA_CHAIN_ID)
-    });
+    provider = createReadOnlyGuardProvider(
+      new ethers.JsonRpcProvider(DEFAULT_DIANA_RPC, undefined, {
+        staticNetwork: ethers.Network.from(DIANA_CHAIN_ID)
+      })
+    );
+    await assertProviderRejectsBroadcast(provider);
 
     const settler = OreVeilSettler__factory.connect(DEFAULT_SETTLER_ADDRESS, provider);
 
