@@ -124,7 +124,11 @@ export function validateQoreChainKemRecord(
   if (key.algorithm_id !== 2) {
     throw new Error(`Invalid KEM algorithm ID: expected 2 (ML-KEM-1024), got ${key.algorithm_id}`);
   }
-  if (key.algorithm_name !== "ML-KEM-1024") {
+  const normalizedAlgoName = String(key.algorithm_name ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+  if (normalizedAlgoName !== "mlkem1024") {
     throw new Error(`Invalid KEM algorithm name: expected ML-KEM-1024, got ${key.algorithm_name}`);
   }
 
@@ -1280,9 +1284,11 @@ export function sealOrder(
 
 /**
  * Sequencer-Side Multi-Step Ingestion & Decapsulation (Production Path):
+ * - Gate 0: Enforce domain binding (protocolVersion, expectedChainId, expectedSettlerAddress, expectedEpochId) prior to decryption.
  * - Gate 1: Decapsulate ML-KEM-1024 shared secret and decrypt AES-256-GCM.
- * - Gate 2: Parse order into structured typed fields.
+ * - Gate 2: Parse order into structured typed fields and validate inner/outer epoch consistency.
  * - Gate 3: Verify trader signature (Mandatory in production).
+ * Note: Persistent nonce uniqueness & replay prevention live in stateful CanonicalOrderInbox.
  */
 export function unsealOrder(
   envelope: SealedOrderEnvelope,
@@ -1290,10 +1296,73 @@ export function unsealOrder(
   options?: {
     skipSignatureVerification?: boolean;
     traderMldsaPubKey?: Uint8Array;
+    expectedProtocolVersion?: string;
+    expectedChainId?: number;
     expectedSettlerAddress?: string;
+    expectedEpochId?: number;
     requirePqOrderAuth?: boolean;
   }
 ): AuthenticatedOrder {
+  const expectedProtocolVersion = options?.expectedProtocolVersion ?? PROTOCOL_VERSION;
+  if (
+    typeof envelope.protocolVersion !== "string" ||
+    envelope.protocolVersion !== expectedProtocolVersion
+  ) {
+    throw new Error(
+      `unsealOrder: protocolVersion mismatch (expected ${expectedProtocolVersion}, got ${String(envelope.protocolVersion)})`
+    );
+  }
+
+  if (options?.expectedChainId !== undefined) {
+    if (!Number.isInteger(options.expectedChainId) || options.expectedChainId <= 0) {
+      throw new Error(`unsealOrder: invalid expectedChainId ${options.expectedChainId}`);
+    }
+    if (envelope.chainId !== options.expectedChainId) {
+      throw new Error(
+        `unsealOrder: chainId mismatch (expected ${options.expectedChainId}, got ${envelope.chainId})`
+      );
+    }
+  }
+
+  if (options?.expectedEpochId !== undefined) {
+    if (!Number.isSafeInteger(options.expectedEpochId) || options.expectedEpochId < 0) {
+      throw new Error(`unsealOrder: invalid expectedEpochId ${options.expectedEpochId}`);
+    }
+    if (!Number.isSafeInteger(Number(envelope.epochId)) || Number(envelope.epochId) !== options.expectedEpochId) {
+      throw new Error(
+        `unsealOrder: epochId mismatch (expected ${options.expectedEpochId}, got ${envelope.epochId})`
+      );
+    }
+  }
+
+  let effectiveSettler = envelope.settlerAddress ?? DEFAULT_SETTLER_ADDRESS;
+  if (options?.expectedSettlerAddress !== undefined) {
+    if (
+      !options.expectedSettlerAddress ||
+      !ethers.isAddress(options.expectedSettlerAddress) ||
+      ethers.getAddress(options.expectedSettlerAddress) === ethers.ZeroAddress
+    ) {
+      throw new Error(
+        `unsealOrder: invalid expectedSettlerAddress "${options.expectedSettlerAddress}"`
+      );
+    }
+    const expectedNorm = ethers.getAddress(options.expectedSettlerAddress);
+    if (!envelope.settlerAddress || !ethers.isAddress(envelope.settlerAddress)) {
+      throw new Error(
+        `unsealOrder: envelope missing valid settlerAddress required by expectedSettlerAddress (${expectedNorm})`
+      );
+    }
+    const actualNorm = ethers.getAddress(envelope.settlerAddress);
+    if (actualNorm !== expectedNorm) {
+      throw new Error(
+        `unsealOrder: settlerAddress mismatch (expected ${expectedNorm}, got ${actualNorm})`
+      );
+    }
+    effectiveSettler = expectedNorm;
+  } else if (envelope.settlerAddress && ethers.isAddress(envelope.settlerAddress)) {
+    effectiveSettler = ethers.getAddress(envelope.settlerAddress);
+  }
+
   let sequencerKemSecretKey: Uint8Array;
   if (sequencerKemSecretKeyOrRing instanceof SequencerKemKeyRing) {
     sequencerKemSecretKey = sequencerKemSecretKeyOrRing.getSecretKeyForEnvelope(envelope);
@@ -1332,10 +1401,10 @@ export function unsealOrder(
   // Decrypt AES-256-GCM with AAD validation
   const decipher = crypto.createDecipheriv("aes-256-gcm", Buffer.from(sharedSecret), iv);
   const aad = computeEnvelopeAad(
-    envelope.protocolVersion ?? PROTOCOL_VERSION,
+    expectedProtocolVersion,
     envelope.chainId,
     envelope.epochId,
-    envelope.settlerAddress ?? DEFAULT_SETTLER_ADDRESS,
+    effectiveSettler,
     envelope.kemKeyFingerprint ?? ethers.ZeroHash
   );
   decipher.setAAD(aad);
@@ -1365,6 +1434,17 @@ export function unsealOrder(
     signature: parsed.signature
   };
 
+  if (envelope.epochId !== undefined && order.epochId !== Number(envelope.epochId)) {
+    throw new Error(
+      `unsealOrder: epochId mismatch between envelope (${envelope.epochId}) and decrypted order (${order.epochId})`
+    );
+  }
+  if (options?.expectedEpochId !== undefined && order.epochId !== options.expectedEpochId) {
+    throw new Error(
+      `unsealOrder: decrypted order epochId mismatch (expected ${options.expectedEpochId}, got ${order.epochId})`
+    );
+  }
+
   // Gate 3: Signature Authentication Check
   if (!options?.skipSignatureVerification) {
     if (!order.signature || !order.sigType) {
@@ -1377,7 +1457,7 @@ export function unsealOrder(
     const isValid = verifyOrderSignature(
       order,
       envelope.chainId,
-      envelope.settlerAddress ?? DEFAULT_SETTLER_ADDRESS,
+      effectiveSettler,
       options?.traderMldsaPubKey
     );
 

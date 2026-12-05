@@ -35,6 +35,7 @@ import { ML_KEM_1024_PUBLIC_KEY_SIZE } from "@qorechain/sdk";
 import {
   ML_KEM_1024_SECRET_KEY_SIZE
 } from "../../client/orderClient";
+import { CanonicalOrderInbox } from "../../sequencer/orderInbox";
 
 export interface TraderIdentity {
   name: string;
@@ -81,6 +82,10 @@ export interface OffchainPipelineOptions {
   dsaKeypair?: SequencerKeypair;
   kemKeypair?: KemKeypair;
   initialLedger?: AccountLedger;
+  /** Optional persistent SQLite-backed CanonicalOrderInbox for replay prevention across restarts. */
+  orderInbox?: CanonicalOrderInbox;
+  /** Optional SQLite path to initialize an owned CanonicalOrderInbox bound to (chainId, settlerAddress). */
+  orderInboxDbPath?: string;
 }
 
 /** Archived deployment. Pass explicitly only when validating historical V1 artefacts. */
@@ -112,6 +117,8 @@ export class OffchainRollupPipeline {
   public contractKemKeyHash: string;
   public verifiedKemContext: VerifiedKemContext;
   public traderWallets: Map<string, ethers.Wallet> = new Map();
+  public orderInbox?: CanonicalOrderInbox;
+  private ownsOrderInbox = false;
 
   constructor(options?: OffchainPipelineOptions) {
     this.chainId = options?.chainId ?? DIANA_CHAIN_ID;
@@ -196,8 +203,33 @@ export class OffchainRollupPipeline {
     // 3. Initialize Batch Sequencer
     this.sequencer = new BatchSequencer(this.dsaKeypair, this.settlerAddress, this.chainId);
 
-    // 4. Initialize Account Ledger
+    // 4. Initialize Account Ledger & Optional Persistent Replay Inbox
     this.ledger = options?.initialLedger ?? new AccountLedger();
+    if (options?.orderInbox) {
+      if (
+        options.orderInbox.chainId !== this.chainId ||
+        options.orderInbox.settlerAddress.toLowerCase() !== ethers.getAddress(this.settlerAddress).toLowerCase()
+      ) {
+        throw new Error(
+          `OffchainRollupPipeline: orderInbox domain (${options.orderInbox.chainId}, ${options.orderInbox.settlerAddress}) mismatches pipeline (${this.chainId}, ${this.settlerAddress})`
+        );
+      }
+      this.orderInbox = options.orderInbox;
+    } else if (options?.orderInboxDbPath) {
+      this.orderInbox = new CanonicalOrderInbox({
+        dbPath: options.orderInboxDbPath,
+        chainId: this.chainId,
+        settlerAddress: this.settlerAddress
+      });
+      this.ownsOrderInbox = true;
+    }
+  }
+
+  public close(): void {
+    if (this.ownsOrderInbox && this.orderInbox) {
+      this.orderInbox.close();
+      this.orderInbox = undefined;
+    }
   }
 
   /**
@@ -286,8 +318,12 @@ export class OffchainRollupPipeline {
     authOpts?: {
       orderAuthMode?: "eip712" | "mldsa" | "mldsa44";
       traderDsaKeypairs?: Map<string, { publicKey: Uint8Array; secretKey: Uint8Array }>;
+      chainId?: number;
+      settlerAddress?: string;
     }
   ): Promise<SealedOrderEnvelope[]> {
+    const targetChainId = authOpts?.chainId ?? this.chainId;
+    const targetSettler = authOpts?.settlerAddress ?? this.settlerAddress;
     const envelopes: SealedOrderEnvelope[] = [];
     for (const order of orders) {
       let orderToSeal = order;
@@ -302,14 +338,14 @@ export class OffchainRollupPipeline {
               ? signOrderMLDSA44(
                   { ...order, epochId },
                   dsaKey.secretKey,
-                  this.chainId,
-                  this.settlerAddress
+                  targetChainId,
+                  targetSettler
                 )
               : signOrderMLDSA(
                   { ...order, epochId },
                   dsaKey.secretKey,
-                  this.chainId,
-                  this.settlerAddress
+                  targetChainId,
+                  targetSettler
                 );
         } else {
           const wallet = this.traderWallets.get(order.trader.toLowerCase());
@@ -317,8 +353,8 @@ export class OffchainRollupPipeline {
             orderToSeal = await signOrderEIP712(
               { ...order, epochId },
               wallet,
-              this.chainId,
-              this.settlerAddress
+              targetChainId,
+              targetSettler
             );
           }
         }
@@ -327,8 +363,8 @@ export class OffchainRollupPipeline {
         orderToSeal,
         this.verifiedKemContext,
         epochId,
-        this.chainId,
-        this.settlerAddress
+        targetChainId,
+        targetSettler
       );
       envelopes.push(env);
     }
@@ -336,29 +372,71 @@ export class OffchainRollupPipeline {
   }
 
   /**
-   * Decapsulates sealed envelopes using the sequencer's ML-KEM-1024 secret key.
+   * Decapsulates sealed envelopes using the sequencer's ML-KEM-1024 secret key,
+   * enforces domain binding (expectedChainId, expectedSettlerAddress), and when configured
+   * records consumed nonces in persistent CanonicalOrderInbox to block replays across restarts.
    */
   public async decapsulateOrders(
     envelopes: SealedOrderEnvelope[],
     traderDsaKeypairs?: Map<string, { publicKey: Uint8Array; secretKey: Uint8Array }>,
     orderTraders?: string[],
-    requirePqOrderAuth?: boolean
-  ): Promise<OrderParams[]> {
-    const orders: OrderParams[] = [];
-    for (let i = 0; i < envelopes.length; i++) {
-      const env = envelopes[i];
-      const traderHint = orderTraders?.[i]?.toLowerCase();
-      const traderMldsaPubKey = traderHint ? traderDsaKeypairs?.get(traderHint)?.publicKey : undefined;
-      const order = await unsealOrder(
-        env,
-        this.kemKeypair.secretKey,
-        traderMldsaPubKey || requirePqOrderAuth
-          ? { traderMldsaPubKey, requirePqOrderAuth }
-          : undefined
-      );
-      orders.push(order);
+    requirePqOrderAuth?: boolean,
+    domainOpts?: {
+      expectedChainId?: number;
+      expectedSettlerAddress?: string;
+      expectedEpochId?: number;
+      currentL1BlockNumber?: number | bigint;
+      persistInbox?: boolean;
+      insertedInboxSeqsOut?: number[];
     }
-    return orders;
+  ): Promise<OrderParams[]> {
+    const expectedChainId = domainOpts?.expectedChainId ?? this.chainId;
+    const expectedSettlerAddress = ethers.getAddress(
+      domainOpts?.expectedSettlerAddress ?? this.settlerAddress
+    );
+    const expectedEpochId = domainOpts?.expectedEpochId;
+    const shouldPersist = domainOpts?.persistInbox !== false && Boolean(this.orderInbox);
+    if (shouldPersist && this.orderInbox) {
+      if (
+        this.orderInbox.chainId !== expectedChainId ||
+        this.orderInbox.settlerAddress.toLowerCase() !== expectedSettlerAddress.toLowerCase()
+      ) {
+        throw new Error(
+          `decapsulateOrders: orderInbox domain (${this.orderInbox.chainId}, ${this.orderInbox.settlerAddress}) mismatches (${expectedChainId}, ${expectedSettlerAddress})`
+        );
+      }
+    }
+
+    const orders: OrderParams[] = [];
+    try {
+      for (let i = 0; i < envelopes.length; i++) {
+        const env = envelopes[i];
+        const traderHint = orderTraders?.[i]?.toLowerCase();
+        const traderMldsaPubKey = traderHint ? traderDsaKeypairs?.get(traderHint)?.publicKey : undefined;
+        const order = unsealOrder(env, this.kemKeypair.secretKey, {
+          expectedChainId,
+          expectedSettlerAddress,
+          expectedEpochId,
+          traderMldsaPubKey,
+          requirePqOrderAuth
+        });
+        if (shouldPersist && this.orderInbox) {
+          const entry = this.orderInbox.enqueueOrder(order, {
+            traderMldsaPubKey,
+            currentL1BlockNumber: domainOpts?.currentL1BlockNumber
+          });
+          domainOpts?.insertedInboxSeqsOut?.push(entry.inboxSeq);
+        }
+        orders.push(order);
+      }
+      return orders;
+    } catch (err) {
+      if (shouldPersist && this.orderInbox && domainOpts?.insertedInboxSeqsOut?.length) {
+        this.orderInbox.removeUncommittedEntries(domainOpts.insertedInboxSeqsOut);
+        domainOpts.insertedInboxSeqsOut.length = 0;
+      }
+      throw err;
+    }
   }
 
   /**
@@ -375,24 +453,19 @@ export class OffchainRollupPipeline {
   public async processBatch(config: OffchainBatchConfig): Promise<OffchainBatchResult> {
     const checkpoint = this.createCheckpoint();
     const effectiveChainId = config.chainId ?? this.chainId;
+    const effectiveSettler = config.settlerAddress ?? this.settlerAddress;
+    const insertedInboxSeqs: number[] = [];
 
     try {
       // 1. Seal client orders
       const sealedEnvelopes = await this.sealOrders(config.orders, config.epochId, {
         orderAuthMode: config.orderAuthMode,
-        traderDsaKeypairs: config.traderDsaKeypairs
+        traderDsaKeypairs: config.traderDsaKeypairs,
+        chainId: effectiveChainId,
+        settlerAddress: effectiveSettler
       });
 
-      // 2. Decapsulate orders via sequencer KEM secret key
-      const decapsulatedOrders = await this.decapsulateOrders(
-        sealedEnvelopes,
-        config.traderDsaKeypairs,
-        config.orders.map((o) => o.trader),
-        config.requirePqOrderAuth
-      );
-
-      // 3. Determine trusted L1 block height at batch-processing time and execute FBA Clearing
-      const effectiveSettler = config.settlerAddress ?? this.settlerAddress;
+      // 2. Resolve trusted L1 block height first so inbox expiry & execution match
       let trustedBlockBig: bigint;
 
       if (config.provider) {
@@ -431,6 +504,22 @@ export class OffchainRollupPipeline {
           "OffchainRollupPipeline (offline currentL1BlockNumber)"
         );
       }
+
+      // 3. Decapsulate orders via sequencer KEM secret key (domain-bound + persistent inbox replay guard)
+      const decapsulatedOrders = await this.decapsulateOrders(
+        sealedEnvelopes,
+        config.traderDsaKeypairs,
+        config.orders.map((o) => o.trader),
+        config.requirePqOrderAuth,
+        {
+          expectedChainId: effectiveChainId,
+          expectedSettlerAddress: effectiveSettler,
+          expectedEpochId: config.epochId,
+          currentL1BlockNumber: trustedBlockBig,
+          persistInbox: !config.dryRun,
+          insertedInboxSeqsOut: insertedInboxSeqs
+        }
+      );
 
       const isHistoricalV1 =
         effectiveSettler.toLowerCase() === ARCHIVED_V1_SETTLER_ADDRESS.toLowerCase();
@@ -482,9 +571,14 @@ export class OffchainRollupPipeline {
         throw new Error("Local ML-DSA-87 signature verification failed for commitment payload");
       }
 
-      // 6. Handle dryRun revert
+      // 6. Handle dryRun revert or commit inbox entries
       if (config.dryRun) {
+        if (this.orderInbox && insertedInboxSeqs.length > 0) {
+          this.orderInbox.removeUncommittedEntries(insertedInboxSeqs);
+        }
         this.restoreCheckpoint(checkpoint);
+      } else if (this.orderInbox && insertedInboxSeqs.length > 0) {
+        this.orderInbox.markBatchCommitted(config.epochId, config.batchId, executionResult.dataHash);
       }
 
       return {
@@ -496,7 +590,10 @@ export class OffchainRollupPipeline {
         verifiedLocally
       };
     } catch (err) {
-      // Revert state atomically on failure
+      // Revert state and uncommitted inbox entries atomically on failure
+      if (this.orderInbox && insertedInboxSeqs.length > 0) {
+        this.orderInbox.removeUncommittedEntries(insertedInboxSeqs);
+      }
       this.restoreCheckpoint(checkpoint);
       throw err;
     }

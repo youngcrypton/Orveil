@@ -1252,4 +1252,360 @@ describe("Team A Watchtower Hardening Regression Suite", function () {
       }
     }
   });
+
+  it("Stage 4: buildWatchtowerCliConfig() prioritizes --db over OREVEIL_WATCHTOWER_DB and rejects empty --db values", function () {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oreveil-wt-dbflag-"));
+    try {
+      const mockProvider = {} as Provider;
+      const defaultCfg = buildWatchtowerCliConfig({
+        deploymentsDir: tmpDir,
+        provider: mockProvider,
+        env: { OREVEIL_WATCHTOWER_DB: "   " } as NodeJS.ProcessEnv,
+        argv: []
+      });
+      expect(defaultCfg.dbPath).to.equal(path.join(tmpDir, "watchtower-v2.db"));
+
+      const envDbPath = path.join(tmpDir, "env-wt.db");
+      const envCfg = buildWatchtowerCliConfig({
+        deploymentsDir: tmpDir,
+        provider: mockProvider,
+        env: { OREVEIL_WATCHTOWER_DB: envDbPath } as NodeJS.ProcessEnv,
+        argv: []
+      });
+      expect(envCfg.dbPath).to.equal(envDbPath);
+
+      const cliDbSpace = path.join(tmpDir, "cli-space.db");
+      const cliCfg1 = buildWatchtowerCliConfig({
+        deploymentsDir: tmpDir,
+        provider: mockProvider,
+        env: { OREVEIL_WATCHTOWER_DB: envDbPath } as NodeJS.ProcessEnv,
+        argv: ["--once", "--db", cliDbSpace, "--chunk-size", "100"]
+      });
+      expect(cliCfg1.dbPath).to.equal(cliDbSpace);
+
+      const cliDbEq = path.join(tmpDir, "cli-eq.db");
+      const cliCfg2 = buildWatchtowerCliConfig({
+        deploymentsDir: tmpDir,
+        provider: mockProvider,
+        env: { OREVEIL_WATCHTOWER_DB: envDbPath } as NodeJS.ProcessEnv,
+        argv: [`--db=${cliDbEq}`, "--chunk-size=100"]
+      });
+      expect(cliCfg2.dbPath).to.equal(cliDbEq);
+
+      for (const badArgv of [["--db"], ["--db="], ["--db", "   "], ["--db", "--once"]]) {
+        expect(() =>
+          buildWatchtowerCliConfig({
+            deploymentsDir: tmpDir,
+            provider: mockProvider,
+            env: {} as NodeJS.ProcessEnv,
+            argv: badArgv
+          })
+        ).to.throw(/--db requires a non-empty value/);
+      }
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      } catch {
+        // Windows SQLite WAL handle release lag
+      }
+    }
+  });
+
+  it("Stage 4: isolates Watchtower --db execution and recovers cleanly across RPC outage, incomplete chunk sync, and restart", async function () {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oreveil-wt-stage4-"));
+    const deploymentsDir = path.join(tmpDir, "deployments");
+    fs.mkdirSync(deploymentsDir, { recursive: true });
+    const isolatedDbPath = path.join(tmpDir, "isolated", "temp-watchtower.db");
+    fs.mkdirSync(path.dirname(isolatedDbPath), { recursive: true });
+
+    try {
+      const comet = createCometFixture(COSMOS_CHAIN_ID);
+      const checkpoint = {
+        cosmosChainId: COSMOS_CHAIN_ID,
+        trustedHeight: 100,
+        trustedBlockHash: comet.blockHash(100),
+        trustedValidatorsHash: "0x" + comet.validatorsHashHex.toLowerCase(),
+        signedHeader: comet.buildCommit(100),
+        validators: comet.validators
+      };
+      const checkpointFile = path.join(deploymentsDir, "comet-checkpoint.json");
+      fs.writeFileSync(checkpointFile, JSON.stringify(checkpoint));
+      fs.writeFileSync(
+        path.join(deploymentsDir, "diana-v2.json"),
+        JSON.stringify({
+          protocolVersion: "V2",
+          chainId: CHAIN_ID,
+          contractAddress: SETTLER,
+          blockNumber: 101
+        })
+      );
+
+      const ledger = new AccountLedger();
+      ledger.credit(TRADER_A, ethers.ZeroAddress, ethers.parseEther("50"));
+      const batch1 = executeBatchFBA(
+        1,
+        1,
+        [],
+        ledger,
+        [],
+        CHAIN_ID,
+        SETTLER,
+        102,
+        0n,
+        FEE_VAULT,
+        undefined,
+        { blockNumber: 101n, blockHash: comet.blockHash(101) }
+      );
+      const depLog = SETTLER_EVENT_IFACE.encodeEventLog("Deposited", [
+        TRADER_A,
+        ethers.ZeroAddress,
+        ethers.parseEther("50")
+      ]);
+      const batchLog = SETTLER_EVENT_IFACE.encodeEventLog("BatchSettled", [
+        1,
+        ethers.ZeroHash,
+        batch1.newStateRoot,
+        batch1.withdrawalRoot,
+        batch1.dataHash
+      ]);
+      const batchCalldata = SETTLER_EVENT_IFACE.encodeFunctionData("settleBatch", [
+        1,
+        ethers.ZeroHash,
+        batch1.newStateRoot,
+        batch1.withdrawalRoot,
+        batch1.daPayload!,
+        "0x" + "11".repeat(64)
+      ]);
+      const logs = [
+        {
+          address: SETTLER,
+          topics: depLog.topics,
+          data: depLog.data,
+          blockNumber: 101,
+          blockHash: comet.blockHash(101),
+          transactionHash: h32("stage4-dep-101"),
+          index: 0
+        },
+        {
+          address: SETTLER,
+          topics: batchLog.topics,
+          data: batchLog.data,
+          blockNumber: 102,
+          blockHash: comet.blockHash(102),
+          transactionHash: h32("stage4-b1-102"),
+          index: 0
+        }
+      ];
+
+      const blocks = new Map<number, EvmBlockHeader>();
+      for (let bn = 100; bn <= 104; bn++) {
+        blocks.set(bn, {
+          number: bn,
+          hash: comet.blockHash(bn),
+          parentHash: comet.blockHash(bn - 1),
+          timestamp: 1700000000 + bn,
+          stateRoot: "0x" + "aa".repeat(32)
+        });
+      }
+      const healthyProvider: Record<string, any> = {
+        getNetwork: async () => ({ chainId: BigInt(CHAIN_ID) }),
+        getBlockNumber: async () => 104,
+        getBlock: async (bn: number) => blocks.get(bn) ?? null,
+        getLogs: async (filter: any) => {
+          const from = Number(filter.fromBlock ?? 0);
+          const to = Number(filter.toBlock ?? 104);
+          const topic0 = filter.topics?.[0]?.toLowerCase();
+          return logs.filter(
+            (l) => l.blockNumber >= from && l.blockNumber <= to && (!topic0 || l.topics[0].toLowerCase() === topic0)
+          );
+        },
+        getTransaction: async () => ({ hash: h32("stage4-b1-102"), data: batchCalldata }),
+        getTransactionReceipt: async () => null
+      };
+      healthyProvider.provider = healthyProvider;
+
+      // 1. Partial bounded sync via --db + --max-chunks 1 (verifies Batch #1 at #102, stops incomplete before #103..#104)
+      const cfg1 = buildWatchtowerCliConfig({
+        deploymentsDir,
+        provider: healthyProvider as unknown as Provider,
+        env: {
+          OREVEIL_START_BLOCK: "101",
+          OREVEIL_FEE_VAULT: FEE_VAULT,
+          OREVEIL_COMET_CHECKPOINT_PATH: checkpointFile
+        } as NodeJS.ProcessEnv,
+        argv: ["--once", "--db", isolatedDbPath, "--chunk-size", "2", "--max-chunks", "1"]
+      });
+      expect(cfg1.dbPath).to.equal(isolatedDbPath);
+
+      const wt1 = new OreVeilWatchtower({
+        ...cfg1,
+        cometClient: {
+          getCommit: async (h) => comet.buildCommit(h),
+          getValidators: async () => comet.validators
+        },
+        cosmosChainId: COSMOS_CHAIN_ID,
+        requireMptVerification: false,
+        insecureTestOnlyDisableMpt: true
+      });
+      const res1 = await wt1.syncAndVerifyFromChain();
+      expect(res1.complete).to.equal(false);
+      expect(wt1.syncedBlock).to.equal(102);
+      expect(fs.existsSync(isolatedDbPath)).to.equal(true);
+      expect(fs.existsSync(path.join(deploymentsDir, "watchtower-v2.db"))).to.equal(false);
+      wt1.close();
+
+      // 2. Simulated RPC outage -> operationalStatus reaches DEGRADED while committed state at #102 stays intact
+      let outageCalls = 0;
+      const outageProvider: Record<string, any> = {
+        getNetwork: async () => ({ chainId: BigInt(CHAIN_ID) }),
+        getBlockNumber: async () => {
+          outageCalls += 1;
+          throw new Error("ECONNREFUSED simulated upstream outage");
+        },
+        getBlock: async () => null,
+        getLogs: async () => [],
+        getTransaction: async () => null,
+        getTransactionReceipt: async () => null
+      };
+      const cfg2 = buildWatchtowerCliConfig({
+        deploymentsDir,
+        provider: outageProvider as unknown as Provider,
+        env: {
+          OREVEIL_START_BLOCK: "101",
+          OREVEIL_FEE_VAULT: FEE_VAULT,
+          OREVEIL_COMET_CHECKPOINT_PATH: checkpointFile,
+          OREVEIL_WATCHTOWER_RPC_RETRIES: "0",
+          OREVEIL_WATCHTOWER_RPC_RETRY_DELAY_MS: "0"
+        } as NodeJS.ProcessEnv,
+        argv: ["--db", isolatedDbPath, "--degraded-threshold", "1", "--poll-interval", "25"]
+      });
+      const wt2 = new OreVeilWatchtower({
+        ...cfg2,
+        cometClient: {
+          getCommit: async (h) => comet.buildCommit(h),
+          getValidators: async () => comet.validators
+        },
+        cosmosChainId: COSMOS_CHAIN_ID,
+        requireMptVerification: false,
+        insecureTestOnlyDisableMpt: true
+      });
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(), 110);
+      await wt2.startDaemon(25, ac.signal);
+      expect(outageCalls).to.be.greaterThanOrEqual(1);
+      const reportOutage = await wt2.getWatchtowerReport();
+      expect(reportOutage.operationalStatus).to.equal("DEGRADED");
+      expect(reportOutage.integrityStatus).to.equal("HEALTHY_AND_VERIFIED");
+      expect(reportOutage.verifiedHeight).to.equal(102);
+      wt2.close();
+
+      // 3. Restart after outage with healthy RPC -> resumes cleanly from 103..104 -> SYNCED & cleans lock
+      const cfg3 = buildWatchtowerCliConfig({
+        deploymentsDir,
+        provider: healthyProvider as unknown as Provider,
+        env: {
+          OREVEIL_START_BLOCK: "101",
+          OREVEIL_FEE_VAULT: FEE_VAULT,
+          OREVEIL_COMET_CHECKPOINT_PATH: checkpointFile
+        } as NodeJS.ProcessEnv,
+        argv: [`--db=${isolatedDbPath}`, "--chunk-size", "2", "--max-chunks", "2"]
+      });
+      const wt3 = new OreVeilWatchtower({
+        ...cfg3,
+        cometClient: {
+          getCommit: async (h) => comet.buildCommit(h),
+          getValidators: async () => comet.validators
+        },
+        cosmosChainId: COSMOS_CHAIN_ID,
+        requireMptVerification: false,
+        insecureTestOnlyDisableMpt: true
+      });
+      expect(wt3.syncedBlock).to.equal(102);
+      const res3 = await wt3.syncAndVerifyFromChain();
+      expect(res3.complete).to.equal(true);
+      const reportRecovered = await wt3.getWatchtowerReport();
+      expect(reportRecovered.verifiedHeight).to.equal(104);
+      expect(reportRecovered.remainingLagBlocks).to.equal(0);
+      expect(reportRecovered.operationalStatus).to.equal("SYNCED");
+      expect(reportRecovered.integrityStatus).to.equal("HEALTHY_AND_VERIFIED");
+      wt3.close();
+
+      expect(fs.existsSync(`${isolatedDbPath}.lock`)).to.equal(false);
+      expect(fs.existsSync(path.join(deploymentsDir, "watchtower-v2.db"))).to.equal(false);
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      } catch {
+        // Windows SQLite WAL handle release lag
+      }
+    }
+  });
+
+  it("10. Stage 4 CLI Guard: fails closed on unknown CLI flags and enforces --db > OREVEIL_WATCHTOWER_DB > OREVEIL_WATCHTOWER_DB_PATH precedence", function () {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oreveil-wt-cli-guard-"));
+    try {
+      const deploymentsDir = path.join(tmpDir, "deployments");
+      fs.mkdirSync(deploymentsDir, { recursive: true });
+      const stubProvider = { getBlockNumber: async () => 1 } as unknown as Provider;
+
+      expect(() =>
+        buildWatchtowerCliConfig({
+          deploymentsDir,
+          provider: stubProvider,
+          env: {} as NodeJS.ProcessEnv,
+          argv: ["--health", "--bogus-flag"]
+        })
+      ).to.throw('unknown CLI argument "--bogus-flag"');
+
+      expect(() =>
+        buildWatchtowerCliConfig({
+          deploymentsDir,
+          provider: stubProvider,
+          env: {} as NodeJS.ProcessEnv,
+          argv: ["--db-path=/tmp/x.db"]
+        })
+      ).to.throw('unknown CLI argument "--db-path=/tmp/x.db"');
+
+      expect(() =>
+        buildWatchtowerCliConfig({
+          deploymentsDir,
+          provider: stubProvider,
+          env: {} as NodeJS.ProcessEnv,
+          argv: ["stray-positional"]
+        })
+      ).to.throw('unknown CLI argument "stray-positional"');
+
+      const dbFromPathEnv = buildWatchtowerCliConfig({
+        deploymentsDir,
+        provider: stubProvider,
+        env: { OREVEIL_WATCHTOWER_DB_PATH: path.join(tmpDir, "from-path-env.db") } as NodeJS.ProcessEnv,
+        argv: ["--health"]
+      });
+      expect(dbFromPathEnv.dbPath).to.equal(path.join(tmpDir, "from-path-env.db"));
+
+      const dbFromDbEnv = buildWatchtowerCliConfig({
+        deploymentsDir,
+        provider: stubProvider,
+        env: {
+          OREVEIL_WATCHTOWER_DB: path.join(tmpDir, "from-db-env.db"),
+          OREVEIL_WATCHTOWER_DB_PATH: path.join(tmpDir, "from-path-env.db")
+        } as NodeJS.ProcessEnv,
+        argv: ["--health"]
+      });
+      expect(dbFromDbEnv.dbPath).to.equal(path.join(tmpDir, "from-db-env.db"));
+
+      const dbFromCli = buildWatchtowerCliConfig({
+        deploymentsDir,
+        provider: stubProvider,
+        env: {
+          OREVEIL_WATCHTOWER_DB: path.join(tmpDir, "from-db-env.db"),
+          OREVEIL_WATCHTOWER_DB_PATH: path.join(tmpDir, "from-path-env.db")
+        } as NodeJS.ProcessEnv,
+        argv: ["--db", path.join(tmpDir, "from-cli.db"), "--once"]
+      });
+      expect(dbFromCli.dbPath).to.equal(path.join(tmpDir, "from-cli.db"));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -21,6 +21,7 @@ import {
   buildEvmWindowOpenParams
 } from "./lib/safetyGuards";
 import { loadV2DeploymentAddress } from "./lib/v2AdminActions";
+import { withTransientReadRetry } from "./lib/deploymentGuards";
 
 dotenv.config();
 
@@ -101,9 +102,9 @@ export async function prepareScopedEvmWindow(params?: {
     );
   }
 
-  // 2. Require Diana EVM Chain ID 9800
+  // 2. Require Diana EVM Chain ID 9800 (retrying transient DNS/RPC cold starts)
   const provider = new ethers.JsonRpcProvider(rpcUrl);
-  const net = await provider.getNetwork();
+  const net = await withTransientReadRetry(() => provider.getNetwork());
   if (Number(net.chainId) !== DIANA_CHAIN_ID) {
     throw new Error(`Invalid network: expected Diana chainId ${DIANA_CHAIN_ID}, got ${Number(net.chainId)}`);
   }

@@ -59,6 +59,22 @@ describe("Sub-Phase 4.0 Milestone B: Cryptographic Bill of Materials (CBOM) & Qo
     });
   });
 
+  describe("Dimension 2B: NIST FIPS 204 (ML-DSA-44 / qledger-v1) Trader Order Auth Integrity", function () {
+    it("D2B-1: should verify ML-DSA-44 parameter set, Level 2 security, and 1,312B / 2,420B dimensions", function () {
+      const comp = cbom.components.find((c) => c.name === "ML-DSA-44");
+      expect(comp).to.exist;
+      const props = comp!.cryptoProperties.algorithmProperties;
+      expect(props.primitive).to.equal("signature");
+      expect(props.parameterSetIdentifier).to.equal("ML-DSA-44");
+      expect(props.securityLevel).to.equal(2);
+      expect(props.quantumSafe).to.be.true;
+      expect(props.standards).to.include("NIST FIPS 204");
+      expect(props.keyLength).to.equal(1312);
+      expect(props.signatureLength).to.equal(2420);
+      expect(props.domain).to.equal("qledger-v1");
+    });
+  });
+
   describe("Dimension 3: NIST FIPS 203 (ML-KEM-1024 / Kyber-1024) Cryptographic Asset Integrity", function () {
     it("D3-1: should verify ML-KEM-1024 parameter set and Level 5 security for confidential envelopes", function () {
       const comp = cbom.components.find((c) => c.name === "ML-KEM-1024");
@@ -92,10 +108,11 @@ describe("Sub-Phase 4.0 Milestone B: Cryptographic Bill of Materials (CBOM) & Qo
       expect(props.domain).to.equal("qorechain-pqc-hybrid-v2");
     });
 
-    it("D4-2: should verify AES-256-GCM authenticated encryption parameters", function () {
+    it("D4-2: should verify AES-256-GCM authenticated encryption parameters (bit lengths)", function () {
       const comp = cbom.components.find((c) => c.name === "AES-256-GCM");
       expect(comp).to.exist;
       const props = comp!.cryptoProperties.algorithmProperties;
+      expect(props.primitive).to.equal("authenticated-symmetric");
       expect(props.keyLength).to.equal(256);
       expect(props.ivLength).to.equal(96);
       expect(props.tagLength).to.equal(128);
@@ -111,19 +128,33 @@ describe("Sub-Phase 4.0 Milestone B: Cryptographic Bill of Materials (CBOM) & Qo
     });
   });
 
-  describe("Dimension 5: Zero Classical Batch Anchoring Invariant & Disk Persistence Parity", function () {
-    it("D5-1: should prove zero quantum-vulnerable signature schemes in rollup settlement pipeline", function () {
-      for (const comp of cbom.components) {
-        expect(comp.cryptoProperties.algorithmProperties.quantumSafe).to.be.true;
+  describe("Dimension 5: Classical ECDSA Disclosure, Zero Classical Batch Anchoring & Disk Persistence Parity", function () {
+    it("D5-1: should catalog classical ECDSA-secp256k1 honestly as quantumSafe=false while proving settlement & confidentiality primitives are quantum-safe", function () {
+      const ecdsa = cbom.components.find((c) => c.name === "ECDSA-secp256k1");
+      expect(ecdsa).to.exist;
+      const ecdsaProps = ecdsa!.cryptoProperties.algorithmProperties;
+      expect(ecdsaProps.primitive).to.equal("signature");
+      expect(ecdsaProps.curve).to.equal("secp256k1");
+      expect(ecdsaProps.keyLength).to.equal(256);
+      expect(ecdsaProps.signatureLength).to.equal(65);
+      expect(ecdsaProps.quantumSafe).to.be.false;
+
+      const requiredQuantumSafe = ["ML-DSA-87", "ML-DSA-44", "ML-KEM-1024", "SHAKE-256", "AES-256-GCM", "Keccak-256"];
+      for (const name of requiredQuantumSafe) {
+        const comp = cbom.components.find((c) => c.name === name);
+        expect(comp, `missing ${name}`).to.exist;
+        expect(comp!.cryptoProperties.algorithmProperties.quantumSafe, `${name} must be quantumSafe`).to.be.true;
       }
     });
 
-    it("D5-2: should verify cbom.json exists on disk and is valid CycloneDX 1.6 JSON", function () {
+    it("D5-2: should verify cbom.json exists on disk and is valid CycloneDX 1.6 JSON with all 7 assets", function () {
       expect(fs.existsSync(cbomPath)).to.be.true;
       const diskContent = JSON.parse(fs.readFileSync(cbomPath, "utf8")) as CycloneDxCbom;
       expect(diskContent.bomFormat).to.equal("CycloneDX");
       expect(diskContent.specVersion).to.equal("1.6");
-      expect(diskContent.components).to.be.an("array").with.lengthOf(5);
+      expect(diskContent.components).to.be.an("array").with.lengthOf(7);
+      const diskEcdsa = diskContent.components.find((c) => c.name === "ECDSA-secp256k1");
+      expect(diskEcdsa?.cryptoProperties.algorithmProperties.quantumSafe).to.be.false;
     });
   });
 });

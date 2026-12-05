@@ -26,8 +26,41 @@ import {
   DEFAULT_EVM_WINDOW_BLOCKS
 } from "../../scripts/lib/safetyGuards";
 import { OreVeilSettler__factory } from "../../typechain-types/factories/contracts/OreVeilSettler__factory";
+import {
+  assertProviderRejectsBroadcast,
+  createEphemeralV2KeyFixtures,
+  createReadOnlyGuardProvider,
+  EphemeralV2KeyFixtures,
+  installReadOnlyEnvGuard
+} from "../helpers/readOnlyOperatorGuard";
 
 describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
+  installReadOnlyEnvGuard();
+
+  let sharedKeyDir: string;
+  let fixtures: EphemeralV2KeyFixtures;
+  let ephemeralKeyOpts: {
+    dsaKeyPath: string;
+    kemKeyPath: string;
+    expectedDsaPublicKeyHash: string;
+  };
+
+  before(function () {
+    sharedKeyDir = fs.mkdtempSync(path.join(os.tmpdir(), "oreveil-orch-keys-"));
+    fixtures = createEphemeralV2KeyFixtures(sharedKeyDir, "orch-mock");
+    ephemeralKeyOpts = {
+      dsaKeyPath: fixtures.dsaKeyPath,
+      kemKeyPath: fixtures.kemKeyPath,
+      expectedDsaPublicKeyHash: fixtures.dsaPublicKeyHash
+    };
+  });
+
+  after(function () {
+    if (sharedKeyDir && fs.existsSync(sharedKeyDir)) {
+      fs.rmSync(sharedKeyDir, { recursive: true, force: true });
+    }
+  });
+
   function makeTempDir(): string {
     return fs.mkdtempSync(path.join(os.tmpdir(), "oreveil-orch-"));
   }
@@ -359,7 +392,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
     let lastDepAmount = DEFAULT_BATCH2_DEPOSIT_WEI;
 
     return {
-      provider,
+      provider: createReadOnlyGuardProvider(provider),
       validWindow,
       expiredWindow,
       depTxHash,
@@ -461,6 +494,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       const h = makeMockHarness();
       const gatesSeen: string[] = [];
       const report = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         provider: h.provider,
         watchtowerDbPath: wtDb,
         watchtowerLockPath: wtLock,
@@ -502,6 +536,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       const h = makeMockHarness({ tip: 11045000 });
       // Unavailable DB
       const rMissing = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         provider: h.provider,
         watchtowerDbPath: path.join(tmp, "missing.db"),
         watchtowerLockPath: path.join(tmp, "missing.lock")
@@ -513,6 +548,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       const wtDb = path.join(tmp, "wt-div.db");
       createTempWatchtowerDb(wtDb, { integrityStatus: "DIVERGENT", alerts: 1 });
       const rDiv = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         provider: h.provider,
         watchtowerDbPath: wtDb,
         watchtowerLockPath: path.join(tmp, "wt.lock")
@@ -524,6 +560,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       const wtLagDb = path.join(tmp, "wt-lag.db");
       createTempWatchtowerDb(wtLagDb);
       const rLag = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         provider: h.provider,
         watchtowerDbPath: wtLagDb,
         watchtowerLockPath: path.join(tmp, "wt.lock"),
@@ -543,16 +580,18 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       createTempWatchtowerDb(wtDb);
       const h = makeMockHarness();
 
-      const rChain = await orchestrateBatch2({ chainId: 1, provider: h.provider });
+      const rChain = await orchestrateBatch2({ ...ephemeralKeyOpts, chainId: 1, provider: h.provider });
       expect(rChain.blockerCode).to.equal("INVALID_CHAIN_ID");
 
       const rSettler = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         settlerAddress: "0x1111111111111111111111111111111111111111",
         provider: h.provider
       });
       expect(rSettler.blockerCode).to.equal("INVALID_SETTLER_ADDRESS");
 
       const rAcct = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         accountAddress: "0x1111111111111111111111111111111111111111",
         provider: h.provider
       });
@@ -560,6 +599,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
 
       const hLow = makeMockHarness({ accountBalanceWei: ethers.parseEther("0.005") });
       const rBal = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         provider: hLow.provider,
         watchtowerDbPath: wtDb,
         watchtowerLockPath: path.join(tmp, "wt.lock")
@@ -580,6 +620,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       // Insufficient tx allowance -> requires approval
       const lowTxWin = { ...h.validWindow, remainingTxs: 1n };
       const rLowTx = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         mode: "check-only",
         provider: h.provider,
         watchtowerDbPath: wtDb,
@@ -591,6 +632,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       // Insufficient value allowance -> requires approval
       const lowValWin = { ...h.validWindow, remainingValue: 100n };
       const rLowVal = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         mode: "check-only",
         provider: h.provider,
         watchtowerDbPath: wtDb,
@@ -601,6 +643,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
 
       // Approval rejection
       const rReject = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         provider: h.provider,
         watchtowerDbPath: wtDb,
         watchtowerLockPath: path.join(tmp, "wt.lock"),
@@ -611,6 +654,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
 
       // Changed parameters after approval (digest mismatch)
       const rChanged = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         provider: h.provider,
         watchtowerDbPath: wtDb,
         watchtowerLockPath: path.join(tmp, "wt.lock"),
@@ -635,6 +679,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       // Receipt status = 0
       const hFailRcpt = makeMockHarness({ depositReceiptStatus: 0 });
       const rFailRcpt = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         provider: hFailRcpt.provider,
         watchtowerDbPath: wtDb,
         watchtowerLockPath: path.join(tmp, "wt.lock"),
@@ -648,6 +693,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       // Missing Deposited event
       const hNoEvt = makeMockHarness({ omitDepositEvent: true });
       const rNoEvt = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         provider: hNoEvt.provider,
         watchtowerDbPath: wtDb,
         watchtowerLockPath: path.join(tmp, "wt.lock"),
@@ -662,6 +708,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       const uncStatePath = path.join(tmp, "s3.json");
       const hUnc = makeMockHarness();
       const rUnc = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         provider: hUnc.provider,
         watchtowerDbPath: wtDb,
         watchtowerLockPath: path.join(tmp, "wt.lock"),
@@ -675,6 +722,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       expect(rUnc.blockerCode).to.equal("UNCERTAIN_DEPOSIT_BROADCAST");
 
       const rResumeUnc = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         mode: "resume",
         provider: hUnc.provider,
         watchtowerDbPath: wtDb,
@@ -688,6 +736,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       const hDup = makeMockHarness({ depositLogLen: 2n });
       const seenGates: string[] = [];
       const rDup = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         provider: hDup.provider,
         watchtowerDbPath: wtDb,
         watchtowerLockPath: path.join(tmp, "wt.lock"),
@@ -715,6 +764,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       // Failed staticCall
       const hStatic = makeMockHarness({ depositLogLen: 2n, staticCallRevert: true });
       const rStatic = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         provider: hStatic.provider,
         watchtowerDbPath: wtDb,
         watchtowerLockPath: path.join(tmp, "wt.lock"),
@@ -726,6 +776,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       // Stale state root before settlement
       const hStale = makeMockHarness({ depositLogLen: 2n, flipRootBeforeSettle: true });
       const rStale = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         provider: hStale.provider,
         watchtowerDbPath: wtDb,
         watchtowerLockPath: path.join(tmp, "wt.lock"),
@@ -752,6 +803,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       );
       const hDupSettle = makeMockHarness({ depositLogLen: 2n });
       const rDupSettle = await orchestrateBatch2({
+        ...ephemeralKeyOpts,
         provider: hDupSettle.provider,
         watchtowerDbPath: wtDb,
         watchtowerLockPath: path.join(tmp, "wt.lock"),
@@ -775,6 +827,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       const h = makeMockHarness();
       const gatesSeen: string[] = [];
       const report = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         provider: h.provider,
         watchtowerDbPath: wtDb,
         watchtowerLockPath: wtLock,
@@ -835,6 +888,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       // 75,000 empty blocks behind tip, all protocol activity verified, worker alive -> passes honestly as VERIFIED_PROTOCOL_ACTIVITY_CATCHING_UP
       const hLag = makeMockHarness({ tip: 11040000 + 75000 });
       const rLag = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         mode: "check-only",
         provider: hLag.provider,
         watchtowerDbPath: wtDb,
@@ -885,6 +939,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
         remainingValueUqor: 1_000_000n
       };
       const rInsufficient = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         mode: "check-only",
         provider: h.provider,
         watchtowerDbPath: wtDb,
@@ -910,6 +965,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       const stateFile = path.join(tmp, "chain-state.json");
       const h = makeMockHarness();
       const r2 = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         targetBatchIds: [2],
         provider: h.provider,
         watchtowerDbPath: wtDb,
@@ -929,6 +985,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       fs.writeFileSync(stateFile, JSON.stringify(persisted, null, 2));
 
       const rBlockedB3 = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         mode: "resume",
         provider: h.provider,
         watchtowerDbPath: wtDb,
@@ -943,6 +1000,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       persisted.batches![2].verificationStatus = "VERIFIED";
       fs.writeFileSync(stateFile, JSON.stringify(persisted, null, 2));
       const r3 = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         mode: "resume",
         targetBatchIds: [2, 3],
         provider: h.provider,
@@ -962,6 +1020,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       persisted3.batches![3].verificationStatus = "FAILED";
       fs.writeFileSync(stateFile, JSON.stringify(persisted3, null, 2));
       const rBlockedB4 = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         mode: "resume",
         provider: h.provider,
         watchtowerDbPath: wtDb,
@@ -976,6 +1035,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       persisted3.batches![3].verificationStatus = "VERIFIED";
       fs.writeFileSync(stateFile, JSON.stringify(persisted3, null, 2));
       const r4 = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         mode: "resume",
         targetBatchIds: [2, 3, 4],
         provider: h.provider,
@@ -995,6 +1055,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       persisted4.batches![4].newStateRoot = ethers.keccak256(ethers.toUtf8Bytes("TAMPERED_B4_ROOT"));
       fs.writeFileSync(stateFile, JSON.stringify(persisted4, null, 2));
       const rBlockedB5 = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         mode: "resume",
         provider: h.provider,
         watchtowerDbPath: wtDb,
@@ -1021,6 +1082,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       // Interrupt at Batch 3 due to active challenge window (no waitForChallengeWindowFn)
       let calls = 0;
       const rInterrupted = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         provider: h.provider,
         watchtowerDbPath: wtDb,
         watchtowerLockPath: wtLock,
@@ -1042,6 +1104,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       h.syncMockWatchtowerDb(wtDb);
       const resumeGates: string[] = [];
       const rResumed = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         mode: "resume",
         provider: h.provider,
         watchtowerDbPath: wtDb,
@@ -1206,6 +1269,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       let threwMissing = false;
       try {
         await orchestrateMultiBatch({
+          ...ephemeralKeyOpts,
           targetBatchIds: [2],
           provider: h.provider,
           watchtowerDbPath: wtDb,
@@ -1217,6 +1281,23 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
         threwMissing = String(e.message).includes("OPEN_EVM_WINDOW_HANDLER_MISSING");
       }
       expect(threwMissing).to.be.true;
+
+      // Without broadcastCosmosTxFn & with scrubbed DEPLOYER_PRIVATE_KEY, openScopedEvmWindowLive fails closed without signing
+      let blockedLiveOpen = false;
+      try {
+        await openScopedEvmWindowLive({
+          chainId: DIANA_CHAIN_ID,
+          cosmosAddress: "qor1test",
+          targetSettler: settler,
+          blocks: DEFAULT_EVM_WINDOW_BLOCKS,
+          maxTxs: 25n,
+          maxValueUqor: 5_000_000n,
+          provider: h.provider
+        });
+      } catch (e: any) {
+        blockedLiveOpen = String(e.message).includes("OPEN_WINDOW_SIGNER_MISSING");
+      }
+      expect(blockedLiveOpen).to.be.true;
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -1327,6 +1408,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       // Dynamic gas-price propagation into submitSettlementFn
       let seenGasPrice = 0n;
       const rDyn = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         targetBatchIds: [2],
         provider: h.provider,
         watchtowerDbPath: wtDb,
@@ -1346,6 +1428,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
 
       // Gas price unavailable / exceeds maxGasPriceWei -> fails closed
       const rGasFail = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         targetBatchIds: [2],
         provider: h.provider,
         watchtowerDbPath: wtDb,
@@ -1358,6 +1441,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       expect(rGasFail.blockerCode).to.equal("GAS_PRICE_UNAVAILABLE_OR_EXCEEDED");
 
       const rGasCap = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         targetBatchIds: [2],
         provider: h.provider,
         watchtowerDbPath: wtDb,
@@ -1369,6 +1453,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
 
       // Max spending limit exceeded -> BLOCKED
       const rSpendCap = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         targetBatchIds: [2, 3, 4, 5, 6],
         provider: h.provider,
         watchtowerDbPath: wtDb,
@@ -1393,6 +1478,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       const h = makeMockHarness();
       // 1. Settle Batch 2, then pause at Batch 3 due to active challenge window
       const rPause = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         targetBatchIds: [2, 3],
         provider: h.provider,
         watchtowerDbPath: wtDb,
@@ -1408,6 +1494,7 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       // 2. Resume WITHOUT updating wt_batches (production Watchtower still at Batch 1!) -> Fix 4 verifies Batch 2 live & completes Batch 3
       h.advanceBlockTime(61);
       const rResume = await orchestrateMultiBatch({
+        ...ephemeralKeyOpts,
         mode: "resume",
         targetBatchIds: [2, 3],
         provider: h.provider,
@@ -1492,6 +1579,37 @@ describe("Stage 7.5: Batch 2 Orchestrator & Human Approval Gates", function () {
       });
       expect(rExternal.status).to.equal("WATCHTOWER_DEGRADED");
       expect(rExternal.reason).to.include("WATCHTOWER_UNVERIFIED_RECENT_ACTIVITY");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("16. enforces read-only broadcast guard and preserves default V2 key-hash enforcement", async function () {
+    const tmp = makeTempDir();
+    try {
+      const wtDb = path.join(tmp, "wt.db");
+      const wtLock = path.join(tmp, "wt.lock");
+      createTempWatchtowerDb(wtDb);
+      const h = makeMockHarness();
+
+      await assertProviderRejectsBroadcast(h.provider);
+
+      // Omitting expectedDsaPublicKeyHash MUST still reject an ephemeral key whose hash != registered V2 hash
+      let rejectedHashMismatch = false;
+      try {
+        await orchestrateMultiBatch({
+          dsaKeyPath: fixtures.dsaKeyPath,
+          kemKeyPath: fixtures.kemKeyPath,
+          targetBatchIds: [2],
+          provider: h.provider,
+          watchtowerDbPath: wtDb,
+          watchtowerLockPath: wtLock,
+          overrideWindowReport: h.validWindow
+        });
+      } catch (e: any) {
+        rejectedHashMismatch = String(e?.message ?? e).includes("V2_KEY_HASH_MISMATCH");
+      }
+      expect(rejectedHashMismatch).to.be.true;
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

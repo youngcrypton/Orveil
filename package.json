@@ -10,10 +10,10 @@
   "scripts": {
     "compile": "hardhat compile",
     "build": "hardhat compile && tsc --noEmit",
-    "test": "hardhat test test/integration/LocalAcceptance.test.ts test/integration/LocalFiveBatchValidation.test.ts test/integration/V2EndToEnd.test.ts test/unit/BatchEncoding.test.ts test/unit/BatchSequencer.test.ts test/unit/CbomAudit.test.ts test/unit/DeploymentGuards.test.ts test/unit/FuzzChaosEngine.test.ts test/unit/GasCapacityBenchmark.test.ts test/unit/KemRegistryVerification.test.ts test/unit/MatchingEngine.test.ts test/unit/McpServer.test.ts test/unit/OffchainPipeline.test.ts test/unit/OrderSealing.test.ts test/unit/OreVeilSettler.test.ts test/unit/SafetyGuards.test.ts test/unit/ScopedEvmWindow.test.ts test/unit/Stage6CustodyAccounting.test.ts test/unit/Stage6CustodySafety.test.ts test/unit/Stage6DepositIngestion.test.ts test/unit/UiServer.test.ts test/unit/Watchtower.test.ts test/unit/WatchtowerAutoChallenge.test.ts test/unit/WatchtowerBoundedSync.test.ts test/unit/WatchtowerHardening.test.ts test/unit/WorkshopExtensions.test.ts",
-    "test:operator": "hardhat test test/unit/PreflightCheck.test.ts test/unit/WithdrawalTreePipeline.test.ts test/unit/DryRunSimulation.test.ts test/unit/Batch2Simulation.test.ts test/unit/Batch2Orchestrator.test.ts",
+    "test": "hardhat test test/integration/LocalAcceptance.test.ts test/integration/LocalFiveBatchValidation.test.ts test/integration/V2EndToEnd.test.ts test/unit/Batch2Orchestrator.test.ts test/unit/BatchEncoding.test.ts test/unit/BatchSequencer.test.ts test/unit/CbomAudit.test.ts test/unit/DeploymentGuards.test.ts test/unit/FuzzChaosEngine.test.ts test/unit/GasCapacityBenchmark.test.ts test/unit/KemRegistryVerification.test.ts test/unit/MatchingEngine.test.ts test/unit/McpServer.test.ts test/unit/OffchainPipeline.test.ts test/unit/OperatorLogicUnit.test.ts test/unit/OrderSealing.test.ts test/unit/OreVeilSettler.test.ts test/unit/SafetyGuards.test.ts test/unit/ScopedEvmWindow.test.ts test/unit/Stage6CustodyAccounting.test.ts test/unit/Stage6CustodySafety.test.ts test/unit/Stage6DepositIngestion.test.ts test/unit/UiServer.test.ts test/unit/Watchtower.test.ts test/unit/WatchtowerAutoChallenge.test.ts test/unit/WatchtowerBoundedSync.test.ts test/unit/WatchtowerHardening.test.ts test/unit/WorkshopExtensions.test.ts",
+    "test:operator": "hardhat test test/unit/PreflightCheck.test.ts test/unit/WithdrawalTreePipeline.test.ts test/unit/DryRunSimulation.test.ts test/unit/Batch2Simulation.test.ts",
     "test:all": "hardhat test",
-    "test:unit": "hardhat test test/unit/OreVeilSettler.test.ts test/unit/BatchEncoding.test.ts test/unit/KemRegistryVerification.test.ts test/unit/OrderSealing.test.ts test/unit/BatchSequencer.test.ts test/unit/MatchingEngine.test.ts test/unit/FuzzChaosEngine.test.ts test/unit/OffchainPipeline.test.ts test/unit/SafetyGuards.test.ts test/unit/DryRunSimulation.test.ts",
+    "test:unit": "hardhat test test/unit/OreVeilSettler.test.ts test/unit/BatchEncoding.test.ts test/unit/KemRegistryVerification.test.ts test/unit/OrderSealing.test.ts test/unit/BatchSequencer.test.ts test/unit/MatchingEngine.test.ts test/unit/FuzzChaosEngine.test.ts test/unit/OffchainPipeline.test.ts test/unit/SafetyGuards.test.ts test/unit/OperatorLogicUnit.test.ts test/unit/Batch2Orchestrator.test.ts",
     "test:mock-integration": "hardhat test test/unit/OreVeilSettler.test.ts test/unit/BatchSequencer.test.ts test/unit/MatchingEngine.test.ts test/unit/OffchainPipeline.test.ts",
     "test:acceptance": "hardhat test test/integration/LocalAcceptance.test.ts",
     "test:live": "hardhat test test/integration/LiveDemoRun.test.ts test/integration/LiveWithdrawalRun.test.ts test/unit/LiveBroadcast.test.ts test/unit/MerkleWithdrawalEgress.test.ts test/unit/VaultIngress.test.ts test/unit/AmmSwapBadge.test.ts",
@@ -77,7 +77,13 @@
     "@qorechain/rdk": "^0.9.0",
     "@qorechain/sdk": "^0.14.0",
     "dotenv": "^16.4.5",
-    "ethers": "^6.13.5",
-    "node-fetch": "^3.3.2"
+    "ethers": "^6.13.5"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2",
+    "ws@^8.0.0": "^8.23.1",
+    "lodash": "^4.18.1",
+    "serialize-javascript": "^7.1.5",
+    "tmp": "^0.2.7"
   }
 }

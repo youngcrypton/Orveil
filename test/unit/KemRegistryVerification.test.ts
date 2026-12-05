@@ -37,6 +37,23 @@ describe("Stage 3: Client-Side KEM Registry & Fingerprint Verification Test Suit
       expect(ethers.hexlify(extracted)).to.equal(validKemPubKeyHex.toLowerCase());
     });
 
+    it("should parse and validate live Diana lowercase algorithm_name 'mlkem1024' with algorithm_id 2 and 1,568-byte key", function () {
+      const resp: QoreChainKemKeyResponse = {
+        found: true,
+        key: {
+          address: dummySequencer,
+          algorithm_id: 2,
+          algorithm_name: "mlkem1024",
+          public_key: validKemPubKeyBase64,
+          registered_height: "10862400"
+        }
+      };
+
+      const extracted = validateQoreChainKemRecord(resp, dummySequencer);
+      expect(extracted.length).to.equal(ML_KEM_1024_PUBLIC_KEY_SIZE);
+      expect(ethers.hexlify(extracted)).to.equal(validKemPubKeyHex.toLowerCase());
+    });
+
     it("should parse and validate valid base64-encoded KEM record", function () {
       const resp: QoreChainKemKeyResponse = {
         found: true,
