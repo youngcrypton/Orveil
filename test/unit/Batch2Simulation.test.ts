@@ -16,8 +16,14 @@ import { runLiveBatch2DryRun } from "../../scripts/live-batch2-run";
 import { verifySettlementReceiptOffline } from "../../scripts/lib/settlementReceipt";
 import { OreVeilWatchtower } from "../../watchtower/watcher";
 import { OreVeilSettler__factory } from "../../typechain-types/factories/contracts/OreVeilSettler__factory";
+import {
+  assertProviderRejectsBroadcast,
+  createReadOnlyGuardProvider,
+  installReadOnlyEnvGuard
+} from "../helpers/readOnlyOperatorGuard";
 
 describe("Batch 2 Readiness Resolution & Isolated Simulation", function () {
+  installReadOnlyEnvGuard();
   function makeTempDir(): string {
     return fs.mkdtempSync(path.join(os.tmpdir(), "oreveil-batch2-sim-"));
   }
@@ -257,7 +263,7 @@ describe("Batch 2 Readiness Resolution & Isolated Simulation", function () {
         staticCallRevert: overrides?.staticCallRevert ?? false
       };
 
-      const provider = {
+      const provider = createReadOnlyGuardProvider({
         getNetwork: async () => ({ chainId: BigInt(DIANA_CHAIN_ID) }),
         getBlockNumber: async () => 10863510,
         getBlock: async (bn: number | string) => ({
@@ -300,9 +306,10 @@ describe("Batch 2 Readiness Resolution & Isolated Simulation", function () {
               throw new Error(`Unhandled function ${fn.name}`);
           }
         }
-      } as unknown as ethers.Provider;
+      } as unknown as ethers.Provider);
       return provider;
     };
+    await assertProviderRejectsBroadcast(makeMockProvider());
 
     const validWindow: any = {
       address: "qor1test",

@@ -8,7 +8,7 @@
 
 [![Built on QoreChain](https://build.qorechain.io/badge/oreveil.svg)](https://build.qorechain.io/p/oreveil)
 [![Diana Testnet](https://img.shields.io/badge/Diana%20Testnet-Chain%20ID%209800-059669?style=flat)](https://explore.qore.network/address/0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0)
-[![Tests Passing](https://img.shields.io/badge/npm%20test-483%20Passing%20(26%20Suites)-16a34a?style=flat)](https://github.com/youngcrypton/Orveil)
+[![Tests Passing](https://img.shields.io/badge/npm%20test-527%20Passing%20(28%20Suites)-16a34a?style=flat)](https://github.com/youngcrypton/Orveil)
 [![NIST FIPS 204](https://img.shields.io/badge/FIPS%20204-ML--DSA--87%20%26%20ML--DSA--44-2563eb?style=flat)](https://csrc.nist.gov/pubs/fips/204/final)
 [![NIST FIPS 203](https://img.shields.io/badge/FIPS%20203-ML--KEM--1024%20%2B%20AES--GCM-7c3aed?style=flat)](https://csrc.nist.gov/pubs/fips/203/final)
 [![MCP Server](https://img.shields.io/badge/AI--Native-MCP%20Server-d97706?style=flat)](mcp/oreveil-server.ts)
@@ -65,7 +65,7 @@ Open **`http://127.0.0.1:4173`** in your browser.
   - **`02 Batches & DA`:** On-chain batch commitments, local stored receipt DA payloads, challenge window status, and the L1 withdrawal execution ledger (`/api/batches`).
   - **`03 Receipt Verifier`:** Standalone offline (`5/5`) and live Diana L1 (`11/11`) verification of `oreveil-settlement-receipt-v1` JSON bundles, including custom JSON upload/paste (`/api/receipt/:batchId`, `POST /api/receipt/verify`).
   - **`04 Watchtower`:** Read-only CometBFT checkpoint verification, local Watchtower SQLite replay status (when present), Cosmos ML-KEM-1024 registry, QoreX EVM window diagnostics, and CycloneDX 1.6 CBOM inventory (`/api/watchtower`).
-  - **`05 Order Sandbox` (Backend Ready / UI Scheduled):** The React workspace displays a scheduled placeholder; its local-only preview API endpoints (`POST /api/sandbox/seal-preview` and `POST /api/sandbox/clear-preview`) are live on `ui/server.ts`.
+  - **`05 Order Sandbox` (Planned UI / Validated Preview Endpoints):** The React workspace intentionally renders a non-interactive placeholder card (`Planned / Preview Endpoints Only`) while its local-only preview API endpoints (`POST /api/sandbox/seal-preview` and `POST /api/sandbox/clear-preview`) are live on `ui/server.ts` with strict HTTP `400` input validation and typed schemas in [`ui/web/src/lib/api.ts`](ui/web/src/lib/api.ts).
 
 ### 5. Deploy the Contracts Locally (Hardhat EVM, `chainId: 31337`)
 Run a self-contained local deployment on ephemeral Hardhat EVM:
@@ -96,7 +96,7 @@ This runs [`test/integration/LocalFiveBatchValidation.test.ts`](test/integration
 - Portable settlement receipt generation + offline cryptographic verification and Watchtower replay across all 5 batches.
 
 ### 7. One-Command Complete Local Evaluation Suite
-To build, run the 5-batch local protocol demonstration, verify the live Batch `#1` settlement receipt offline, and execute all 26 fresh-clone test suites in one command:
+To build, run the 5-batch local protocol demonstration, verify the live Batch `#1` settlement receipt offline, and execute all 28 fresh-clone test suites in one command:
 ```bash
 npm run verify:jury
 ```
@@ -104,7 +104,7 @@ npm run verify:jury
 
 ### 8. Run Individual Verification Suites & Operator Tools
 ```bash
-# Full 26-suite fresh-clone test suite (483 tests; zero private keys)
+# Full 28-suite fresh-clone test suite (527 tests; zero private keys)
 npm test
 
 # Local fraud-proof slashing & Watchtower auto-challenge acceptance suite (100% offline)
@@ -119,7 +119,7 @@ npm run audit:cbom
 # Start read-only Model Context Protocol (MCP) JSON-RPC server on stdio (Ctrl+C to exit)
 npm run mcp:server
 ```
-*(Operator suites requiring local sequencer key files live under `npm run test:operator`; live broadcast suites remain isolated under `npm run test:live` and require explicit operator authorization.)*
+*(Read-only operator suites requiring `deployments/account-pqc-key.json` are grouped under `npm run test:operator` (4 suites, 58 tests) with broadcast-blocking guards; live broadcast suites remain isolated under `npm run test:live` and require explicit operator authorization.)*
 
 ### 9. Expected Successful Results
 | Command | Scope | Expected Output |
@@ -128,7 +128,7 @@ npm run mcp:server
 | `npm run deploy:local` | Local Hardhat (`31337`) | Prints deployed `OreVeilSettler V2`, `MockERC20 fUSD`, `status=1`, `bond=10.0 QOR`, `2592B` ML-DSA-87 & `1568B` ML-KEM-1024 keys |
 | `npm run local:batches1to5` | Local Hardhat (`31337`) | Prints `CONSOLIDATED LOCAL 5-BATCH VALIDATION REPORT (Batches 1-5)` with `receiptValid: true` on all 5 batches, `1 passing` |
 | `npm run verify:receipt:offline` | Offline crypto (`deployments/receipt-v2-batch1.json`) | `5/5 [PASS]` (`pqVerify`, V2 DA hash, 7-field Merkle proof) |
-| `npm test` | 26 fresh-clone suites | `483 passing, 0 pending, 0 failing` *(24 suites run 100% offline; 2 include read-only HTTP checks against public Diana RPC)* |
+| `npm test` | 28 fresh-clone suites | `527 passing, 0 pending, 0 failing` *(offline deterministic + 2 read-only public Diana RPC suites)* |
 | `npm run ui` | Local read-only web UI | `Read-only server listening at http://127.0.0.1:4173` (`GET /` returns `HTTP 200`) |
 
 ### 10. Common Setup Problems & Solutions
@@ -171,9 +171,9 @@ Load stored receipts by Batch ID or paste/upload a custom `oreveil-settlement-re
 
 <img src="assets/screenshots/oreveil-watchtower-cbom.png" alt="OreVeil Watchtower Diagnostics and CycloneDX CBOM Inventory" width="100%" />
 
-Inspect read-only Watchtower SQLite telemetry (`watchtower-v2.db` when present locally; on a fresh clone without a local Watchtower DB it cleanly displays `DB Unavailable` rather than fabricated metrics), pinned CometBFT Ed25519 checkpoint quorum verification (`comet-checkpoint.json`, `4` validators), verified block range, deposit/batch/withdrawal counts, `0` recorded fraud alerts, live Cosmos `mlkem1024` registry status, QoreX scoped EVM window diagnostics, and the 5-asset **CycloneDX 1.6 CBOM** inventory (`ML-DSA-87`, `ML-KEM-1024`, `SHAKE-256`, `AES-256-GCM`, `Keccak-256`).
+Inspect read-only Watchtower SQLite telemetry (`watchtower-v2.db` when present locally; on a fresh clone without a local Watchtower DB it cleanly displays `DB Unavailable` rather than fabricated metrics), pinned CometBFT Ed25519 checkpoint quorum verification (`comet-checkpoint.json`, `4` validators), verified block range, deposit/batch/withdrawal counts, `0` recorded fraud alerts, live Cosmos `mlkem1024` registry status, QoreX scoped EVM window diagnostics, and the 7-asset **CycloneDX 1.6 CBOM** inventory (`ML-DSA-87`, `ML-DSA-44`, `ML-KEM-1024`, `SHAKE-256`, `AES-256-GCM`, `Keccak-256`, plus classical `ECDSA-secp256k1` explicitly marked `quantumSafe: false`).
 
-> **Workspace Availability Note:** Workspaces `01 Overview`, `02 Batches & DA`, `03 Receipt Verifier`, and `04 Watchtower` are live and interactive. Workspace `05 Order Sandbox` currently displays a scheduled placeholder card in the React UI while its local-only preview API endpoints (`/api/sandbox/seal-preview`, `/api/sandbox/clear-preview`) are active in `ui/server.ts`.
+> **Workspace Availability Note:** Workspaces `01 Overview`, `02 Batches & DA`, `03 Receipt Verifier`, and `04 Watchtower` are live and interactive. Workspace `05 Order Sandbox` displays a `Planned / Preview Endpoints Only` placeholder card in the React UI while its validated preview API endpoints (`/api/sandbox/seal-preview`, `/api/sandbox/clear-preview`) are active in `ui/server.ts`.
 
 ---
 
@@ -188,15 +188,17 @@ All live testnet verification below is **strictly read-only** — judges do **no
 npm run verify:diana:readonly
 ```
 This runs two independent read-only scripts against live Diana Testnet (`https://evm-testnet.qore.host` & `https://api-testnet.qore.host`):
-1. `npm run verify:v2` (**`9/9 [PASSED]`**) — verifies chain ID `9800`, deployed V2 bytecode parity (`19,861`B) at `0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0`, locked `600s` challenge window / `3600s` liveness timeout, trusted fee vault, `10.0 QOR` bond, live `0x...0a02` ML-DSA-87 key & PoP parity, and live Cosmos ML-KEM-1024 registry hash.
+1. `npm run verify:v2` (**`9/9 [PASSED]`**) — verifies chain ID `9800`, value-verified executable runtime bytecode (`19,808`B, matching constructor immutables) and CBOR metadata (`53`B, `solc=0.8.24`) at `0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0`, locked `600s` challenge window / `3600s` liveness timeout, trusted fee vault, `10.0 QOR` bond, live `0x...0a02` ML-DSA-87 key & PoP parity, and live Cosmos `mlkem1024` registry hash.
 2. `npm run verify:receipt` (**`16/16 [PASS]`**) — verifies [`deployments/receipt-v2-batch1.json`](deployments/receipt-v2-batch1.json) offline AND against live Diana L1 contract storage, tx receipt, `BatchSettled` logs, and `executedWithdrawals` state.
 
-Additional optional read-only Diana commands:
+Additional read-only Diana commands:
 ```bash
-# Single-pass CometBFT + MPT + SQLite Watchtower audit (read-only)
-npm run watchtower:once
+# Isolated bounded Watchtower sync pass (no keys required; never touches deployments/watchtower-v2.db)
+npm run watchtower:once -- --db ./tmp-watchtower.db --chunk-size 100 --max-anchor-chunks 1 --max-chunks 1
 
-# Read-only Batches 2-6 readiness & Watchtower preflight check (never broadcasts)
+# Operator-only Batches 2-6 readiness & Watchtower preflight check (read-only; NEVER broadcasts)
+# Precondition: requires local sequencer key deployments/account-pqc-key.json and local Watchtower DB
+# (clean clones without deployments/watchtower-v2.db or deployments/account-pqc-key.json fail closed returning Overall Status: BLOCKED [WATCHTOWER_UNAVAILABLE / V2_KEY_MISSING] with zero broadcasts)
 npm run batch2:orchestrate -- --check-only
 ```
 In **QoreX 1.2.5 Developer Mode** (Settings on mobile, or 7-tap version in extension), you can also inspect `0x7DE7d6CC73002f44A76334392555C9A4dDc0B561` in the **PQC Inspector**, the V2-scoped `nativeOnly: false` window in the **EVM Window Inspector**, and Batch `#1` (`0x5b691f9e...`) & Withdrawal (`0x142b21df...`) in the **Transaction / Hybrid Inspector**.
@@ -211,7 +213,7 @@ In **QoreX 1.2.5 Developer Mode** (Settings on mobile, or 7-tap version in exten
 | :--- | :--- | :---: | :--- |
 | **V2 Settler Deployment** | `0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0` (`4,445,688` gas) | `#10845301` | [`0x0aaccde6140f23f4004b518cd5a78df087859b96d84af3886dd9027ff7d3e45f`](https://explore.qore.network/tx/0x0aaccde6140f23f4004b518cd5a78df087859b96d84af3886dd9027ff7d3e45f) |
 | **Scoped EVM Window** | V2-only `allowedTargets`, `nativeOnly: false` | `#10848748` | [`790583A8FC691F450295D21DCE27A6965A87CF5DB5539556A602C6635106AA17`](https://explore.qore.network/tx/790583A8FC691F450295D21DCE27A6965A87CF5DB5539556A602C6635106AA17) |
-| **Timing Configuration** | `challengeWindow = 600s`, `livenessTimeout = 3600s` (locked) | `#10849471` | [`0x96cd75500fb0b0c7d56b606f7f8f91e19b42977ce4a8b42524578c2849c4c094`](https://explore.qore.network/tx/0x96cd75500fb0b0c7d56b606f7f8f91e19b42977ce4a8b42524578c2849c4c094) |
+| **Timing Configuration** | `challengeWindow = 600s`, `livenessTimeout = 3600s` (locked) | `#10849471` | [`0x96cd75500fb0b0c7d56b606f7f8f91e19b42977ce4a8b42527578c2849c4c094`](https://explore.qore.network/tx/0x96cd75500fb0b0c7d56b606f7f8f91e19b42977ce4a8b42527578c2849c4c094) |
 | **Trusted Fee Vault** | `0x7DE7d6CC73002f44A76334392555C9A4dDc0B561` (locked) | `#10849473` | [`0xc152b5d21d57b1e03751e3eb2c18006b9694efabaa267eab479b4e779fa0a68a`](https://explore.qore.network/tx/0xc152b5d21d57b1e03751e3eb2c18006b9694efabaa267eab479b4e779fa0a68a) |
 | **Sequencer Registration** | `10.0 QOR` slashable bond + `0x...0a02` PQC parity | `#10849785` | [`0xd8f6822619f528c2de0d7b721f94b1c7f343dde3d311c4cf272422eea7c9dc92`](https://explore.qore.network/tx/0xd8f6822619f528c2de0d7b721f94b1c7f343dde3d311c4cf272422eea7c9dc92) |
 | **Live Deposit #1** | `depositNative()` (`0.02 QOR` L1 custody, `184,609` gas) | `#10862493` | [`0x9e07a7b75ac81386ff1a28fc960f8c71ae981462395765afe5c22846cdada7d9`](https://explore.qore.network/tx/0x9e07a7b75ac81386ff1a28fc960f8c71ae981462395765afe5c22846cdada7d9) |
@@ -227,7 +229,7 @@ In **QoreX 1.2.5 Developer Mode** (Settings on mobile, or 7-tap version in exten
 
 ## Core Protocol Capabilities & Verification Matrix
 
-Every protocol capability below can be verified independently on a fresh clone with **zero `.env` configuration and zero private keys** (all 26 active fresh-clone V2 suites pass under `npm test` with `483 passing, 0 pending, 0 failing`):
+Every protocol capability below can be verified independently on a fresh clone with **zero `.env` configuration and zero private keys** across all 28 active fresh-clone V2 suites under `npm test`:
 
 | # | Protocol Capability | Implementation Module | On-Chain Proof / Verified Invariant | Executable Test / Verification Command |
 | :-: | :--- | :--- | :--- | :--- |
@@ -244,7 +246,7 @@ Every protocol capability below can be verified independently on a fresh clone w
 | **11** | **Read-Only Local Protocol UI, MCP Server & Cosmos AMM** | [`ui/server.ts`](ui/server.ts)<br>[`mcp/oreveil-server.ts`](mcp/oreveil-server.ts)<br>[`scripts/claim-swap-badge.ts`](scripts/claim-swap-badge.ts) | Local web console (`http://127.0.0.1:4173`), 4 live Diana MCP tools (`@qorechain/mcp`), and live Cosmos Pool #2 swap (`#10484670`) | `npm run ui`<br>`npx hardhat test test/unit/UiServer.test.ts test/unit/McpServer.test.ts` |
 | **12** | **Formal Post-Quantum Threat Model & CycloneDX 1.6 CBOM** | [`THREAT_MODEL.md`](THREAT_MODEL.md)<br>[`cbom.json`](cbom.json)<br>[`scripts/generate-cbom.ts`](scripts/generate-cbom.ts) | Shor resistance proof, precompile empty-return guard, MEV & slashing boundaries, certified `@qorechain/qorescan` CBOM | `npm run audit:cbom`<br>`npx hardhat test test/unit/CbomAudit.test.ts` |
 
-*Operator-key suites (`PreflightCheck.test.ts`, `WithdrawalTreePipeline.test.ts`, `DryRunSimulation.test.ts`, `Batch2Simulation.test.ts`, `Batch2Orchestrator.test.ts`) are grouped under `npm run test:operator` (`73/73` passing), and live-key broadcast suites remain isolated under `npm run test:live`.*
+*Read-only operator suites (`PreflightCheck.test.ts`, `WithdrawalTreePipeline.test.ts`, `DryRunSimulation.test.ts`, `Batch2Simulation.test.ts`) are grouped under `npm run test:operator` (4 suites, 58 passing); `Batch2Orchestrator.test.ts` runs in clean-clone `npm test`, and live-key broadcast suites remain isolated under `npm run test:live`.*
 
 ---
 
@@ -354,7 +356,7 @@ oreveil/
 └── test/
     ├── helpers/                      # Cleanroom FBA reference matcher & deterministic test vectors
     ├── integration/                  # V2EndToEnd, LocalAcceptance, LocalFiveBatchValidation & live suites
-    └── unit/                         # Modular unit suites (26 fresh-clone suites in npm test; 5 in test:operator)
+    └── unit/                         # Modular unit suites (25 unit + 3 integration = 28 fresh-clone suites in npm test; 4 in test:operator)
 ```
 
 ---
@@ -367,14 +369,14 @@ OreVeil separates its **Current Development & Hackathon Execution Roadmap** from
 
 | Workstream | Status | Verification Scope | Current Evidence & Boundaries |
 | :--- | :---: | :--- | :--- |
-| **Core Protocol, PQC Primitives & FBA Engine** | `Completed` | Local Tests & Live Diana Primitives | NIST FIPS 203 ML-KEM-1024 + AES-256-GCM sealing, ML-DSA-44/87/ECDSA order auth, FBA clearing ($p^*$), V2 DA calldata, fraud slashing (`Reasons 1–7`, `<= 256` accounts), CBOM, and MCP server (`npm test`: `483/483` passing across `26` suites). |
+| **Core Protocol, PQC Primitives & FBA Engine** | `Completed` | Local Tests & Live Diana Primitives | NIST FIPS 203 ML-KEM-1024 + AES-256-GCM sealing, ML-DSA-44/87/ECDSA order auth, FBA clearing ($p^*$), V2 DA calldata, fraud slashing (`Reasons 1–7`, `<= 256` accounts), 6-asset CBOM, and MCP server (`npm test`: `527/527` passing across `28` clean-clone suites). |
 | **Live Diana Testnet V2 Deployment & Batch `#1` Lifecycle** | `Completed` | Live Diana Testnet (`chainId: 9800`) | Active V2 settler `0x20451C81...` (`9/9 [PASSED]` via `npm run verify:v2`), Cosmos ML-KEM-1024 registry (`#10372805`), live Batch `#1` deposit (`#10862493`) ➔ ML-DSA-87 `settleBatch` (`#10862739`) ➔ 7-field Merkle withdrawal (`#10863245`), portable receipt (`5/5` offline, `16/16` live Diana), and Cosmos AMM Pool #2 swap (`#10484670`). |
-| **Local Sequential 5-Batch Validation (`Batches 1–5`)** | `Completed` | Local Hardhat Integration (`chainId: 31337`) | Real sequential `Batches 1–5` settlement, state-root chaining, Watchtower replay, duplicate protection, and `--resume` recovery verified locally via `npm run local:batches1to5`. *(Local validation only — not live Diana settlements.)* |
-| **Multi-Batch Orchestrator (`Batches 2–6`) & Operator Dry-Runs** | `Completed` | Operator Tests & Read-Only Diana Preflight | Fail-closed orchestrator (`scripts/orchestrate-batch2.ts`), human approval gates, dynamic gas & spending caps, and Stage 7.8A protocol-activity Watchtower readiness verified (`npm run test:operator`: `73/73` passing across `5` suites; `npm run batch2:orchestrate -- --check-only` returns `CHECK_ONLY_COMPLETE`). |
-| **Phase 1 — Technical Readiness & Documentation Audit** | `Completed` | Repository & Read-Only Diana Checks | V2 dry-run test alignment, fresh-clone & operator suite verification, GitHub featured asset, and documentation alignment across `README.md`, `ARCHITECTURE.md`, `EVIDENCE.md`, and `AI_USAGE.md`. |
-| **Watchtower Historical Tail Catch-Up** | `In Progress` | Live Diana Testnet (Read-Only Daemon) | Persistent v2 Watchtower daemon (`deployments/watchtower-v2.db`) has verified all on-chain OreVeil V2 protocol activity through Batch `#1` (`VERIFIED_PROTOCOL_ACTIVITY_CATCHING_UP`, `HEALTHY_AND_VERIFIED`, `0` gaps/breaks/alerts) and continues syncing remaining empty historical blocks toward the Diana chain tip. |
+| **Local Sequential 5-Batch Validation (`Batches 1–5`)** | `Completed` | Local Hardhat Integration (`chainId: 31337`) | Real sequential `Batches 1–5` settlement, state-root chaining, multi-asset custody/liability/feeVault/Watchtower conservation invariants, duplicate protection, and `--resume` recovery verified locally via `npm run local:batches1to5`. *(Local validation only — not live Diana settlements.)* |
+| **Multi-Batch Orchestrator (`Batches 2–6`) & Operator Dry-Runs** | `Completed` | Operator Tests & Read-Only Diana Preflight | Fail-closed orchestrator (`scripts/orchestrate-batch2.ts`), human approval gates, dynamic gas & spending caps, deterministic verified deposit cutoffs, and Stage 7.8A protocol-activity Watchtower readiness verified (`npm run test:operator`: `58/58` passing across `4` guarded suites; `npm run batch2:orchestrate -- --check-only` returns `CHECK_ONLY_COMPLETE` when operator key & Watchtower DB are present). |
+| **Phase 1 — Technical Readiness & Documentation Audit** | `Completed` | Repository & Read-Only Diana Checks | Value-verified V2 bytecode checks, clean-clone & operator suite separation, CBOM/doc alignment, GitHub featured asset, and read-only safety validation across `README.md`, `ARCHITECTURE.md`, `THREAT_MODEL.md`, `EVIDENCE.md`, and `AI_USAGE.md`. |
+| **Watchtower Historical Tail Catch-Up** | `In Progress` | Live Diana Testnet (Read-Only Daemon) | Persistent v2 Watchtower daemon (`deployments/watchtower-v2.db`, or isolated custom SQLite via `--db <path>`) has verified on-chain OreVeil V2 protocol activity through Batch `#1` (`VERIFIED_PROTOCOL_ACTIVITY_CATCHING_UP`, `HEALTHY_AND_VERIFIED`, `0` gaps/breaks/alerts) and continues syncing remaining empty historical blocks toward the Diana chain tip. |
 | **Operator-Gated Live Diana Multi-Batch Execution (`Batches 2–6`)** | `Planned` | Live Diana Testnet (Pending Human Approval) | Only Batch `#1` has been settled live on Diana Testnet. Live execution of Batches 2–6 requires explicit human authorization to open a fresh scoped Diana EVM window and approve deposits and settlements. |
-| **Phase 2 — Frontend Verification Console (`ui/`)** | `Completed` | Local Read-Only Console (`127.0.0.1:4173`) | Read-only React + Vite + TypeScript settlement console implementing Workspaces `01 Overview`, `02 Batches & DA`, `03 Receipt Verifier`, and `04 Watchtower` against live Diana V2 state and local receipts (`05 Order Sandbox` UI remains `Planned`). |
+| **Phase 2 — Frontend Verification Console (`ui/`)** | `Completed` | Local Read-Only Console (`127.0.0.1:4173`) | Read-only React + Vite + TypeScript settlement console implementing Workspaces `01 Overview`, `02 Batches & DA`, `03 Receipt Verifier`, and `04 Watchtower` against live Diana V2 state and local receipts (`05 Order Sandbox` UI shows `Planned / Preview Endpoints Only` placeholder while validated preview API endpoints live on `ui/server.ts`). |
 | **Phase 3 — Technical Demonstration Video (Remotion)** | `In Progress` | Remotion 1080p 2:30 Walkthrough | Programmatic Remotion demonstration video built directly around real local OreVeil UI captures, live Diana V2 proofs, and reproducible local verification commands. |
 
 ---

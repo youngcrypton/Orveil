@@ -195,23 +195,55 @@ export function getMcpToolDefinitions(): McpToolDefinition[] {
 // TOOL HANDLERS (Live Diana Integration)
 // ============================================================================
 
+async function withTransientRpcRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err: any) {
+      lastErr = err;
+      const msg = String(err?.message ?? err).toLowerCase();
+      const code = String(err?.code ?? "").toLowerCase();
+      const isTransient =
+        code === "eai_again" ||
+        code === "enotfound" ||
+        code === "etimedout" ||
+        msg.includes("enotfound") ||
+        msg.includes("eai_again") ||
+        msg.includes("failed to detect network") ||
+        msg.includes("timeout");
+      if (!isTransient || attempt === maxAttempts) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+    }
+  }
+  throw lastErr;
+}
+
 export async function handleGetRollupStatus(
   customProvider?: ethers.Provider,
   opts?: { contractVersion?: McpContractVersion; settlerAddress?: string }
 ): Promise<any> {
-  const provider = customProvider || new ethers.JsonRpcProvider(DIANA_EVM_RPC, DIANA_CHAIN_ID);
+  const provider =
+    customProvider ||
+    new ethers.JsonRpcProvider(DIANA_EVM_RPC, undefined, {
+      staticNetwork: ethers.Network.from(DIANA_CHAIN_ID)
+    });
   const target = resolveMcpSettlerTarget(opts);
-  const blockNumber = await provider.getBlockNumber();
-  const block = await provider.getBlock(blockNumber);
+  const blockNumber = await withTransientRpcRetry(() => provider.getBlockNumber());
+  const block = await withTransientRpcRetry(() => provider.getBlock(blockNumber));
   const settler = new ethers.Contract(target.settlerAddress, target.abi, provider);
 
-  const [latestBatchId, latestStateRoot, vaultQorBalanceWei] = await Promise.all([
-    settler.latestBatchId(),
-    settler.latestStateRoot(),
-    provider.getBalance(target.settlerAddress)
-  ]);
+  const [latestBatchId, latestStateRoot, vaultQorBalanceWei] = await withTransientRpcRetry(() =>
+    Promise.all([
+      settler.latestBatchId(),
+      settler.latestStateRoot(),
+      provider.getBalance(target.settlerAddress)
+    ])
+  );
 
-  const pldtCode = await provider.getCode(PQC_PRECOMPILE_ADDRESS);
+  const pldtCode = await withTransientRpcRetry(() => provider.getCode(PQC_PRECOMPILE_ADDRESS));
 
   return {
     network: "QoreChain Diana Testnet",
@@ -249,7 +281,11 @@ export async function handleVerifyWithdrawalProof(
   },
   customProvider?: ethers.Provider
 ): Promise<any> {
-  const provider = customProvider || new ethers.JsonRpcProvider(DIANA_EVM_RPC, DIANA_CHAIN_ID);
+  const provider =
+    customProvider ||
+    new ethers.JsonRpcProvider(DIANA_EVM_RPC, undefined, {
+      staticNetwork: ethers.Network.from(DIANA_CHAIN_ID)
+    });
   const target = resolveMcpSettlerTarget({
     contractVersion: args.contractVersion,
     settlerAddress: args.settlerAddress

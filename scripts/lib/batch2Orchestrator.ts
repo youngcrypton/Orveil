@@ -36,6 +36,7 @@ import {
   verifySettlementReceiptOffline
 } from "./settlementReceipt";
 import { parseDepositEvent, DEFAULT_DEPOSIT_GAS_LIMIT } from "./vaultIngress";
+import { resolveVerifiedDepositCutoffSnapshot } from "./withdrawalTreePipeline";
 import { OreVeilWatchtower } from "../../watchtower/watcher";
 import { OreVeilSettler__factory } from "../../typechain-types/factories/contracts/OreVeilSettler__factory";
 
@@ -219,6 +220,8 @@ export interface OrchestratorOptions {
   stateFilePath?: string;
   dsaKeyPath?: string;
   kemKeyPath?: string;
+  /** Optional expected ML-DSA-87 public key hash override (isolated tests only; defaults to verified Diana V2 key hash). */
+  expectedDsaPublicKeyHash?: string;
   maxAllowedLagBlocks?: number;
   requireZeroLag?: boolean;
   minVerifiedBlock?: number;
@@ -1791,7 +1794,10 @@ export async function orchestrateMultiBatch(
 
   const batchResults: BatchRunSummary[] = [];
   const consumedDepositIndices = new Set<number>();
-  const keyInfo = resolveAndVerifyV2SigningKey({ dsaKeyPath: options.dsaKeyPath });
+  const keyInfo = resolveAndVerifyV2SigningKey({
+    dsaKeyPath: options.dsaKeyPath,
+    expectedPublicKeyHash: options.expectedDsaPublicKeyHash
+  });
   const b1ReceiptPath = path.join(process.cwd(), "deployments", "receipt-v2-batch1.json");
   const b1Receipt = JSON.parse(fs.readFileSync(b1ReceiptPath, "utf8")) as PortableSettlementReceipt;
   const completedWatchtowerBatches: Array<{
@@ -2342,25 +2348,41 @@ export async function orchestrateMultiBatch(
       initialLedger: workingLedger
     });
 
-    const currentBlockNum = await provider.getBlockNumber();
-    const cutoffBlockNum = Math.max(verifiedDeposit.blockNumber, currentBlockNum - 1);
-    const simSettlementBlockNum = Math.max(currentBlockNum, cutoffBlockNum + 1);
-    const cutoffBlk = await provider.getBlock(cutoffBlockNum);
-    if (!cutoffBlk?.hash) {
+    let cutoffBlockNum = 0;
+    let cutoffBlkHash = ethers.ZeroHash;
+    let simSettlementBlockNum = 0;
+    try {
+      const snap = await resolveVerifiedDepositCutoffSnapshot({
+        provider,
+        settlerAddress,
+        onChainLastCutoffBlock: lastDepositCutoffBlock,
+        requiredDepositBlocks: [verifiedDeposit.blockNumber],
+        waitForSettlementBlock: true,
+        maxWaitAttempts: 10,
+        pollIntervalMs: 400
+      });
+      cutoffBlockNum = snap.cutoffBlockNumber;
+      cutoffBlkHash = snap.cutoffBlockHash;
+      simSettlementBlockNum = snap.observedTipAfter;
+    } catch (cutoffErr: any) {
       stages.dryRun = "FAILED";
+      const msg = cutoffErr?.message ?? String(cutoffErr);
       return {
         overallStatus: "FAILED",
-        blockerCode: "CUTOFF_BLOCK_UNAVAILABLE",
-        blockerMessage: `Unable to retrieve cutoff block #${cutoffBlockNum}`,
+        blockerCode: msg.startsWith("CUTOFF_REORG_DETECTED")
+          ? "CUTOFF_REORG_DETECTED"
+          : "CUTOFF_BLOCK_UNAVAILABLE",
+        blockerMessage: msg,
         stages,
         watchtower: wtReport,
         activityPreview,
         windowPreview,
         batchResults,
         targetBatchIds,
-        nextRequiredAction: "Retry when Diana RPC returns block header."
+        nextRequiredAction: "Retry once L1 block tip advances strictly past deposit cutoff block."
       };
     }
+    const cutoffBlk = { number: cutoffBlockNum, hash: cutoffBlkHash };
 
     const batchResult = await pipeline.processBatch({
       batchId,

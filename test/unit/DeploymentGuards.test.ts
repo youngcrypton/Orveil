@@ -8,6 +8,10 @@ import {
   APPROVED_DEPLOYER_ADDRESS,
   EXPECTED_V2_CHALLENGE_WINDOW,
   EXPECTED_V2_LIVENESS_TIMEOUT,
+  LOCAL_HARDHAT_CHAIN_ID,
+  assertLocalHardhatChainId,
+  parseSolidityCborMetadata,
+  compareDeployedBytecode,
   V1_DEPLOYMENT_FILENAME,
   V2_DEPLOYMENT_FILENAME,
   V2DeploymentArtifact,
@@ -519,6 +523,204 @@ describe("OreVeil V2: Deployment Guards & Post-Deployment Verification", functio
       expect(() => resolveExpectedVerifyAddresses({ OREVEIL_EXPECTED_FEE_VAULT: "bad" })).to.throw(/Invalid OREVEIL_EXPECTED_FEE_VAULT/);
       expect(() => resolveExpectedVerifyAddresses({ OREVEIL_FEE_VAULT: ethers.ZeroAddress })).to.throw(/Invalid OREVEIL_FEE_VAULT/);
       expect(() => resolveExpectedVerifyAddresses({ OREVEIL_REFUND_ADDRESS: "bad" })).to.throw(/Invalid OREVEIL_REFUND_ADDRESS/);
+    });
+
+    it("enforces deploy-local chainId === 31337 and refuses external chain IDs (e.g. Diana 9800)", function () {
+      expect(() => assertLocalHardhatChainId(LOCAL_HARDHAT_CHAIN_ID)).to.not.throw();
+      expect(() => assertLocalHardhatChainId(31337)).to.not.throw();
+      expect(() => assertLocalHardhatChainId(9800n)).to.throw(/refusing chainId 9800/);
+      expect(() => assertLocalHardhatChainId(1)).to.throw(/refusing chainId 1/);
+    });
+  });
+
+  describe("5. Bounded Solidity CBOR Parser & Value-Verified Bytecode Comparison", function () {
+    function wrapWithCborTrailer(execBytes: Uint8Array, cborBody: Uint8Array): string {
+      const lenHi = (cborBody.length >> 8) & 0xff;
+      const lenLo = cborBody.length & 0xff;
+      return ethers.hexlify(ethers.concat([execBytes, cborBody, new Uint8Array([lenHi, lenLo])]));
+    }
+
+    it("accepts matching executable code with differing valid CBOR IPFS digest and alternate compiler key ordering", function () {
+      const exec = Uint8Array.from(Buffer.from("6080604052600080fd", "hex"));
+      const ipfsHash1 = "1220" + "aa".repeat(32);
+      const ipfsHash2 = "1220" + "bb".repeat(32);
+      // Map 1: { "ipfs": <34B>, "solc": <3B> }
+      const cbor1 = Uint8Array.from(
+        Buffer.from(`a264697066735822${ipfsHash1}64736f6c6343000818`, "hex")
+      );
+      // Map 2: non-canonical reverse key ordering { "solc": <3B>, "ipfs": <34B> }
+      const cbor2 = Uint8Array.from(
+        Buffer.from(`a264736f6c634300081864697066735822${ipfsHash2}`, "hex")
+      );
+
+      const expectedHex = wrapWithCborTrailer(exec, cbor1);
+      const actualHex = wrapWithCborTrailer(exec, cbor2);
+
+      const cmp = compareDeployedBytecode({
+        actualBytecodeHex: actualHex,
+        expectedBytecodeHex: expectedHex
+      });
+      expect(cmp.passed).to.be.true;
+      expect(cmp.executableMatched).to.be.true;
+      expect(cmp.metadataMatched).to.be.false;
+      expect(cmp.actualSolcVersion).to.equal("0.8.24");
+      expect(cmp.details).to.include("CBOR metadata hash differs");
+
+      const strictCmp = compareDeployedBytecode({
+        actualBytecodeHex: actualHex,
+        expectedBytecodeHex: expectedHex,
+        strictMetadata: true
+      });
+      expect(strictCmp.passed).to.be.false;
+    });
+
+    it("rejects modified executable opcodes and unexpected runtime lengths", function () {
+      const exec1 = Uint8Array.from(Buffer.from("6080604052600080fd", "hex"));
+      const exec2 = Uint8Array.from(Buffer.from("6080604052600180fd", "hex")); // 0x00 -> 0x01
+      const cbor = Uint8Array.from(
+        Buffer.from(`a2646970667358221220${"11".repeat(32)}64736f6c6343000818`, "hex")
+      );
+
+      const cmpMut = compareDeployedBytecode({
+        actualBytecodeHex: wrapWithCborTrailer(exec2, cbor),
+        expectedBytecodeHex: wrapWithCborTrailer(exec1, cbor)
+      });
+      expect(cmpMut.passed).to.be.false;
+      expect(cmpMut.details).to.include("Executable opcode mismatch");
+
+      const execShort = Uint8Array.from(Buffer.from("6080604052", "hex"));
+      const cmpLen = compareDeployedBytecode({
+        actualBytecodeHex: wrapWithCborTrailer(execShort, cbor),
+        expectedBytecodeHex: wrapWithCborTrailer(exec1, cbor)
+      });
+      expect(cmpLen.passed).to.be.false;
+      expect(cmpLen.details).to.include("length mismatch");
+    });
+
+    it("fails closed without stripping on malformed, truncated, duplicate-key, trailing-byte, or zero-length CBOR metadata", function () {
+      const exec = Uint8Array.from(Buffer.from("6080604052600080fd", "hex"));
+      const validCbor = Uint8Array.from(
+        Buffer.from(`a2646970667358221220${"11".repeat(32)}64736f6c6343000818`, "hex")
+      );
+      const expectedHex = wrapWithCborTrailer(exec, validCbor);
+
+      // Zero trailer length
+      const zeroTrailer = ethers.hexlify(ethers.concat([exec, new Uint8Array([0x00, 0x00])]));
+      expect(parseSolidityCborMetadata(ethers.getBytes(zeroTrailer)).valid).to.be.false;
+      expect(compareDeployedBytecode({ actualBytecodeHex: zeroTrailer, expectedBytecodeHex: expectedHex }).passed).to.be.false;
+
+      // Oversized trailer length
+      const hugeTrailer = ethers.hexlify(ethers.concat([exec, new Uint8Array([0x0f, 0xff])]));
+      expect(parseSolidityCborMetadata(ethers.getBytes(hugeTrailer)).valid).to.be.false;
+      expect(compareDeployedBytecode({ actualBytecodeHex: hugeTrailer, expectedBytecodeHex: expectedHex }).passed).to.be.false;
+
+      // Duplicate critical key ("solc" twice)
+      const dupSolc = Uint8Array.from(Buffer.from("a264736f6c634300081864736f6c6343000819", "hex"));
+      expect(parseSolidityCborMetadata(ethers.getBytes(wrapWithCborTrailer(exec, dupSolc))).valid).to.be.false;
+
+      // Trailing unconsumed garbage byte inside declared metadata length
+      const trailingGarbage = Uint8Array.from(Buffer.from("a164736f6c6343000818ff", "hex"));
+      expect(parseSolidityCborMetadata(ethers.getBytes(wrapWithCborTrailer(exec, trailingGarbage))).valid).to.be.false;
+
+      // Truncated ipfs field
+      const truncatedIpfs = Uint8Array.from(Buffer.from("a1646970667358221220aa", "hex"));
+      expect(parseSolidityCborMetadata(ethers.getBytes(wrapWithCborTrailer(exec, truncatedIpfs))).valid).to.be.false;
+    });
+
+    it("enforces value-level immutable and linked-library address checks (rejecting wrong values/addresses even with matching opcodes)", function () {
+      const ownerA = "0x1111111111111111111111111111111111111111";
+      const ownerB = "0x2222222222222222222222222222222222222222";
+      const libAddrA = "0x3333333333333333333333333333333333333333";
+      const libAddrB = "0x4444444444444444444444444444444444444444";
+
+      const immWordA = ethers.getBytes(ethers.zeroPadValue(ownerA, 32));
+      const immWordB = ethers.getBytes(ethers.zeroPadValue(ownerB, 32));
+      const libBytesA = ethers.getBytes(libAddrA);
+      const libBytesB = ethers.getBytes(libAddrB);
+      const placeholder = "__$1234567890abcdef1234567890abcdef12$__"; // 40 chars = 20 bytes
+
+      const prefix = Uint8Array.from(Buffer.from("60806040", "hex")); // offset 0..4
+      // offset 4..36 = immutable slot (32B), offset 36..38 = opcode "5b50", offset 38..58 = linked lib slot (20B)
+      const mid = Uint8Array.from(Buffer.from("5b50", "hex"));
+      const cbor = Uint8Array.from(Buffer.from(`a164736f6c6343000818`, "hex"));
+
+      const expectedExecHex =
+        Buffer.from(prefix).toString("hex") +
+        "00".repeat(32) +
+        Buffer.from(mid).toString("hex") +
+        placeholder;
+      const lenHi = (cbor.length >> 8) & 0xff;
+      const lenLo = cbor.length & 0xff;
+      const expectedHex =
+        "0x" +
+        expectedExecHex +
+        Buffer.from(cbor).toString("hex") +
+        Buffer.from([lenHi, lenLo]).toString("hex");
+
+      const makeActual = (immBytes: Uint8Array, libBytes: Uint8Array) =>
+        wrapWithCborTrailer(ethers.getBytes(ethers.concat([prefix, immBytes, mid, libBytes])), cbor);
+
+      const immutableReferences = { "42": [{ start: 4, length: 32 }] };
+      const linkReferences = { "contracts/Lib.sol": { MathLib: [{ start: 38, length: 20 }] } };
+
+      // 1. Correct immutable value + correct library address -> PASS
+      const okCmp = compareDeployedBytecode({
+        actualBytecodeHex: makeActual(immWordA, libBytesA),
+        expectedBytecodeHex: expectedHex,
+        immutableReferences,
+        expectedImmutableValues: { "42": ownerA },
+        linkReferences,
+        expectedLibraryAddresses: { "contracts/Lib.sol:MathLib": libAddrA }
+      });
+      expect(okCmp.passed).to.be.true;
+      expect(okCmp.verifiedImmutableSlots).to.equal(1);
+      expect(okCmp.verifiedLibrarySlots).to.equal(1);
+
+      // 2. Wrong immutable value (matching opcodes!) -> MUST FAIL
+      const badImmCmp = compareDeployedBytecode({
+        actualBytecodeHex: makeActual(immWordB, libBytesA),
+        expectedBytecodeHex: expectedHex,
+        immutableReferences,
+        expectedImmutableValues: { "42": ownerA },
+        linkReferences,
+        expectedLibraryAddresses: { "contracts/Lib.sol:MathLib": libAddrA }
+      });
+      expect(badImmCmp.passed).to.be.false;
+      expect(badImmCmp.details).to.include("Immutable value mismatch");
+
+      // 3. Missing immutable derivation -> MUST FAIL
+      const missingImmCmp = compareDeployedBytecode({
+        actualBytecodeHex: makeActual(immWordA, libBytesA),
+        expectedBytecodeHex: expectedHex,
+        immutableReferences,
+        linkReferences,
+        expectedLibraryAddresses: { "contracts/Lib.sol:MathLib": libAddrA }
+      });
+      expect(missingImmCmp.passed).to.be.false;
+      expect(missingImmCmp.details).to.include("Missing derived expectedImmutableValues");
+
+      // 4. Wrong linked library address (matching opcodes!) -> MUST FAIL
+      const badLibCmp = compareDeployedBytecode({
+        actualBytecodeHex: makeActual(immWordA, libBytesB),
+        expectedBytecodeHex: expectedHex,
+        immutableReferences,
+        expectedImmutableValues: { "42": ownerA },
+        linkReferences,
+        expectedLibraryAddresses: { "contracts/Lib.sol:MathLib": libAddrA }
+      });
+      expect(badLibCmp.passed).to.be.false;
+      expect(badLibCmp.details).to.include("Linked library address mismatch");
+
+      // 5. Missing expected library address -> MUST FAIL
+      const missingLibCmp = compareDeployedBytecode({
+        actualBytecodeHex: makeActual(immWordA, libBytesA),
+        expectedBytecodeHex: expectedHex,
+        immutableReferences,
+        expectedImmutableValues: { "42": ownerA },
+        linkReferences
+      });
+      expect(missingLibCmp.passed).to.be.false;
+      expect(missingLibCmp.details).to.include("Missing or invalid expectedLibraryAddresses");
     });
   });
 });

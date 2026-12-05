@@ -20,7 +20,7 @@ import {
   PortableSettlementReceipt,
   verifySettlementReceiptOffline
 } from "./lib/settlementReceipt";
-import { WithdrawalTree } from "./lib/withdrawalTreePipeline";
+import { WithdrawalTree, resolveVerifiedDepositCutoffSnapshot } from "./lib/withdrawalTreePipeline";
 import { OreVeilSettler__factory } from "../typechain-types/factories/contracts/OreVeilSettler__factory";
 
 dotenv.config();
@@ -31,6 +31,8 @@ export interface LiveBatch2DryRunOptions {
   chainId?: number;
   dsaKeyPath?: string;
   kemKeyPath?: string;
+  /** Optional expected ML-DSA-87 public key hash override (isolated tests only; defaults to verified Diana V2 key hash). */
+  expectedDsaPublicKeyHash?: string;
   windowReport?: EvmWindowReport;
   skipWindowQuery?: boolean;
   expectedLatestBatchId?: number;
@@ -200,30 +202,13 @@ export async function runLiveBatch2DryRun(
     };
   }
 
-  // 3. Retrieve current Diana block and authentic cutoff metadata
+  // 3. Retrieve current block, challenge-window status, and verified lag-safe cutoff snapshot
   const currentBlockNumber = await provider.getBlockNumber();
   const currentBlock = await provider.getBlock(currentBlockNumber);
   if (!currentBlock?.hash) {
     return {
       status: "FAILED",
       reason: `Unable to fetch block header #${currentBlockNumber}`,
-      chainId,
-      settlerAddress,
-      latestBatchIdOnChain,
-      targetBatchId,
-      prevStateRoot: hydratedRoot,
-      depositLogLengthOnChain,
-      eligiblePostBatch1Deposits: 0,
-      sequencerStatus
-    };
-  }
-
-  const cutoffBlockNumber = Math.max(Number(lastDepositCutoffBig), currentBlockNumber - 1);
-  const cutoffBlockObj = await provider.getBlock(cutoffBlockNumber);
-  if (!cutoffBlockObj?.hash) {
-    return {
-      status: "FAILED",
-      reason: `Unable to fetch cutoff block header #${cutoffBlockNumber}`,
       chainId,
       settlerAddress,
       latestBatchIdOnChain,
@@ -250,6 +235,51 @@ export async function runLiveBatch2DryRun(
       currentBlockNumber
     };
   }
+
+  let cutoffBlockNumber = Number(lastDepositCutoffBig);
+  let cutoffBlockHash = ethers.ZeroHash;
+  let scopedEligibleDeposits: Array<{ trader: string; asset: string; amount: bigint; blockNumber: number }> = [];
+  try {
+    const snap = await resolveVerifiedDepositCutoffSnapshot({
+      provider,
+      settlerAddress,
+      onChainLastCutoffBlock: Number(lastDepositCutoffBig),
+      waitForSettlementBlock: false,
+      fetchCandidateDeposits: !options.overrideEligibleDeposits
+        ? async () => {
+            const out: Array<{ trader: string; asset: string; amount: bigint; blockNumber: number }> = [];
+            for (let i = 1; i < depositLogLengthOnChain; i++) {
+              const rec = await settler.depositLog(BigInt(i));
+              out.push({
+                trader: ethers.getAddress(rec.user),
+                asset: ethers.getAddress(rec.asset),
+                amount: BigInt(rec.amount),
+                blockNumber: Number(rec.blockNumber)
+              });
+            }
+            return out;
+          }
+        : undefined
+    });
+    cutoffBlockNumber = snap.cutoffBlockNumber;
+    cutoffBlockHash = snap.cutoffBlockHash;
+    scopedEligibleDeposits = snap.includedDeposits;
+  } catch (cutoffErr: any) {
+    return {
+      status: "FAILED",
+      reason: cutoffErr?.message ?? String(cutoffErr),
+      chainId,
+      settlerAddress,
+      latestBatchIdOnChain,
+      targetBatchId,
+      prevStateRoot: hydratedRoot,
+      depositLogLengthOnChain,
+      eligiblePostBatch1Deposits: 0,
+      sequencerStatus,
+      currentBlockNumber
+    };
+  }
+  const cutoffBlockObj = { hash: cutoffBlockHash };
 
   // 4. Check scoped EVM window
   let winReport: EvmWindowReport | undefined = options.windowReport;
@@ -282,23 +312,15 @@ export async function runLiveBatch2DryRun(
     }
   }
 
-  // 5. Check actual eligible post-Batch-1 deposits (never fall back to synthetic activity)
+  // 5. Check actual eligible post-Batch-1 deposits (strictly inside (prevCutoff, cutoffBlockNumber])
   const eligibleDeposits: Array<{ trader: string; asset: string; amount: bigint }> =
-    options.overrideEligibleDeposits ? [...options.overrideEligibleDeposits] : [];
-
-  if (!options.overrideEligibleDeposits && depositLogLengthOnChain > 1) {
-    for (let i = 1; i < depositLogLengthOnChain; i++) {
-      const rec = await settler.depositLog(BigInt(i));
-      const blkNum = Number(rec.blockNumber);
-      if (blkNum > Number(lastDepositCutoffBig) && blkNum <= cutoffBlockNumber) {
-        eligibleDeposits.push({
-          trader: ethers.getAddress(rec.user),
-          asset: ethers.getAddress(rec.asset),
-          amount: BigInt(rec.amount)
-        });
-      }
-    }
-  }
+    options.overrideEligibleDeposits
+      ? [...options.overrideEligibleDeposits]
+      : scopedEligibleDeposits.map((d) => ({
+          trader: d.trader,
+          asset: d.asset,
+          amount: d.amount
+        }));
 
   const hasWithdrawal = options.withdrawalWei !== undefined && options.withdrawalWei > 0n;
   if (eligibleDeposits.length === 0 && !hasWithdrawal) {
@@ -324,7 +346,10 @@ export async function runLiveBatch2DryRun(
   }
 
   // 6. Verify V2 ML-DSA-87 signing key & construct Batch 2 payload
-  const keyInfo = resolveAndVerifyV2SigningKey({ dsaKeyPath: options.dsaKeyPath });
+  const keyInfo = resolveAndVerifyV2SigningKey({
+    dsaKeyPath: options.dsaKeyPath,
+    expectedPublicKeyHash: options.expectedDsaPublicKeyHash
+  });
   const pipeline = new OffchainRollupPipeline({
     chainId,
     settlerAddress,

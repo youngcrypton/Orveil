@@ -1,10 +1,10 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.6",
-  "serialNumber": "urn:uuid:67392dae-c75f-4e51-9903-77138a2c78a6",
+  "serialNumber": "urn:uuid:70121e95-8fab-4153-957b-41ba3395505a",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-11-28T13:38:53.345Z",
+    "timestamp": "2026-12-04T23:49:18.018Z",
     "tools": {
       "components": [
         {
@@ -48,6 +48,27 @@
           "keyLength": 2592,
           "signatureLength": 4627,
           "precompileAddress": "0x0000000000000000000000000000000000000a01"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "name": "ML-DSA-44",
+      "version": "FIPS-204",
+      "description": "NIST FIPS 204 Module-Lattice-Based Digital Signature Algorithm (Dilithium-2, domain qledger-v1) used for opt-in client-side post-quantum trader order authentication.",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "parameterSetIdentifier": "ML-DSA-44",
+          "securityLevel": 2,
+          "quantumSafe": true,
+          "standards": [
+            "NIST FIPS 204"
+          ],
+          "keyLength": 1312,
+          "signatureLength": 2420,
+          "domain": "qledger-v1"
         }
       }
     },
@@ -125,6 +146,28 @@
           ]
         }
       }
+    },
+    {
+      "type": "cryptographic-asset",
+      "name": "ECDSA-secp256k1",
+      "version": "SEC2-EIP712",
+      "description": "Classical elliptic-curve signature scheme used for L1 EVM transaction envelope signing (gated by QoreChain ML-DSA-87 EVM windows) and backward-compatible EIP-712 trader order authentication when requirePqOrderAuth=false. Explicitly excluded from L1 batch commitment anchoring.",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "parameterSetIdentifier": "secp256k1",
+          "curve": "secp256k1",
+          "quantumSafe": false,
+          "standards": [
+            "SEC 2",
+            "EIP-712",
+            "Ethereum Yellow Paper"
+          ],
+          "keyLength": 256,
+          "signatureLength": 65
+        }
+      }
     }
   ],
   "dependencies": [
@@ -132,17 +175,19 @@
       "ref": "oreveil",
       "dependsOn": [
         "ML-DSA-87",
+        "ML-DSA-44",
         "ML-KEM-1024",
         "SHAKE-256",
         "AES-256-GCM",
-        "Keccak-256"
+        "Keccak-256",
+        "ECDSA-secp256k1"
       ]
     }
   ],
   "properties": [
     {
       "name": "oreveil:security-tier",
-      "value": "NIST Level 5 (Quantum-Safe Settlement & Confidentiality)"
+      "value": "Hybrid Post-Quantum (NIST Level 5 Settlement & Confidentiality; Classical ECDSA Scoped to EVM Tx Envelopes & Opt-Out EIP-712 Orders)"
     },
     {
       "name": "oreveil:batch-settlement-auth",
@@ -150,11 +195,11 @@
     },
     {
       "name": "oreveil:order-confidentiality",
-      "value": "ML-KEM-1024 (NIST FIPS 203) + AES-256-GCM"
+      "value": "ML-KEM-1024 (NIST FIPS 203) + AES-256-GCM (256-bit key, 96-bit IV, 128-bit tag)"
     },
     {
       "name": "oreveil:trader-order-auth",
-      "value": "ML-DSA-44 (NIST FIPS 204, qledger-v1, 1312B pk / 2420B sig) & ML-DSA-87 supported; EIP-712 ECDSA backward-compatible default (blockable via requirePqOrderAuth=true)"
+      "value": "ML-DSA-44 (NIST FIPS 204, qledger-v1, 1312B pk / 2420B sig) & ML-DSA-87 supported; classical ECDSA-secp256k1 (EIP-712) backward-compatible default (blockable via requirePqOrderAuth=true)"
     },
     {
       "name": "oreveil:settler-precompile",

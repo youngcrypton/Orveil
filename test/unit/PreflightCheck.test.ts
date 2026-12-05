@@ -20,9 +20,16 @@ import {
   ML_DSA_87_SECRET_KEY_LENGTH
 } from "@qorechain/qoresign";
 import { ML_KEM_1024_PUBLIC_KEY_SIZE } from "@qorechain/sdk";
+import {
+  assertProviderRejectsBroadcast,
+  createReadOnlyGuardProvider,
+  installReadOnlyEnvGuard
+} from "../helpers/readOnlyOperatorGuard";
 
 describe("Sub-Phase 3.1 Layer 1: Pre-Flight Environment & Account Solvency Pipeline", function () {
   this.timeout(60000); // Allow sufficient headroom for live RPC queries
+  installReadOnlyEnvGuard();
+  const guardedProvider = createReadOnlyGuardProvider(new ethers.JsonRpcProvider(DEFAULT_DIANA_RPC));
 
   const tempDir = path.join(os.tmpdir(), "oreveil-preflight-tests-" + Date.now());
 
@@ -98,10 +105,14 @@ describe("Sub-Phase 3.1 Layer 1: Pre-Flight Environment & Account Solvency Pipel
     });
 
     it("should fail closed with actionable mismatch error when sequencer key does not match target on-chain PQC registration", async function () {
-      const mismatchKeyPath = path.join(process.cwd(), "deployments", "sequencer-key.json");
-      if (!fs.existsSync(mismatchKeyPath)) return;
+      const mismatchKeyPath = path.join(tempDir, "sequencer-key.json");
+      fs.writeFileSync(
+        mismatchKeyPath,
+        JSON.stringify({ publicKey: "0x" + "11".repeat(ML_DSA_87_PUBLIC_KEY_LENGTH), secretKey: "0x" + "22".repeat(ML_DSA_87_SECRET_KEY_LENGTH) })
+      );
 
       const report = await runPreflightCheck({
+        provider: guardedProvider,
         dsaKeyPath: mismatchKeyPath,
         deployerAddress: DEFAULT_DEPLOYER_ADDRESS
       });
@@ -232,7 +243,9 @@ describe("Sub-Phase 3.1 Layer 1: Pre-Flight Environment & Account Solvency Pipel
     before(async function () {
       // Execute the genuine live audit against Diana Testnet with authentic deployer PQC key
       const accountPqcKeyPath = path.join(process.cwd(), "deployments", "account-pqc-key.json");
+      await assertProviderRejectsBroadcast(guardedProvider);
       liveReport = await runPreflightCheck({
+        provider: guardedProvider,
         dsaKeyPath: fs.existsSync(accountPqcKeyPath) ? accountPqcKeyPath : undefined
       });
       console.log("\n" + formatPreflightReport(liveReport) + "\n");

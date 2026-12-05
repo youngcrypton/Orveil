@@ -63,6 +63,8 @@ export interface UiServerOptions {
   staleThresholdMs?: number;
   staleBlockLag?: number;
   cacheTtlMs?: number;
+  readRetryMaxAttempts?: number;
+  readRetryBaseDelayMs?: number;
 }
 
 class PayloadTooLargeError extends Error {
@@ -77,6 +79,69 @@ class BadRequestError extends Error {
     super(message);
     this.name = "BadRequestError";
   }
+}
+
+class HttpStatusError extends Error {
+  readonly status: number;
+  constructor(status: number, url: string) {
+    super(`HTTP ${status} from ${url}`);
+    this.name = "HttpStatusError";
+    this.status = status;
+  }
+}
+
+function isRetryableReadError(err: any): boolean {
+  if (!err) return false;
+  if (err instanceof BadRequestError || err instanceof PayloadTooLargeError) return false;
+  if (err instanceof HttpStatusError) {
+    return err.status === 429 || err.status >= 500;
+  }
+  const code = String(err.code || err?.cause?.code || "").toUpperCase();
+  if (
+    ["ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET", "NETWORK_ERROR", "TIMEOUT", "SERVER_ERROR"].includes(code)
+  ) {
+    return true;
+  }
+  const msg = String(err.message || "").toLowerCase();
+  if (err.name === "AbortError") return true;
+  return (
+    msg.includes("fetch failed") ||
+    msg.includes("enotfound") ||
+    msg.includes("eai_again") ||
+    msg.includes("econnreset") ||
+    msg.includes("etimedout") ||
+    msg.includes("socket hang up") ||
+    msg.includes("network error") ||
+    msg.includes("http 429") ||
+    msg.includes("http 502") ||
+    msg.includes("http 503") ||
+    msg.includes("http 504") ||
+    msg.includes("timeout")
+  );
+}
+
+async function withReadOnlyRetry<T>(
+  op: () => Promise<T>,
+  maxAttempts: number,
+  baseDelayMs: number
+): Promise<T> {
+  const attempts = Math.max(1, Math.min(5, Math.floor(maxAttempts)));
+  let lastErr: unknown;
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      return await op();
+    } catch (err) {
+      lastErr = err;
+      if (i >= attempts || !isRetryableReadError(err)) {
+        throw err;
+      }
+      const delayMs = Math.max(0, baseDelayMs) * Math.pow(2, i - 1);
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+  }
+  throw lastErr;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -102,7 +167,7 @@ async function defaultFetchJson(url: string, timeoutMs = 8000): Promise<any> {
       signal: controller.signal
     });
     if (!res.ok) {
-      throw new Error(`HTTP ${res.status} from ${url}`);
+      throw new HttpStatusError(res.status, url);
     }
     return await res.json();
   } finally {
@@ -221,10 +286,14 @@ export function createOreVeilUiServer(options: UiServerOptions = {}) {
   const staleThresholdMs = options.staleThresholdMs ?? 30 * 60 * 1000;
   const staleBlockLag = options.staleBlockLag ?? 200;
   const cacheTtlMs = options.cacheTtlMs ?? 10_000;
+  const readRetryMaxAttempts = options.readRetryMaxAttempts ?? 3;
+  const readRetryBaseDelayMs = options.readRetryBaseDelayMs ?? 250;
 
   const provider =
     options.provider ?? new ethers.JsonRpcProvider(DIANA_EVM_RPC, DIANA_CHAIN_ID, { staticNetwork: true });
-  const fetchJson = options.fetchJson ?? defaultFetchJson;
+  const rawFetchJson = options.fetchJson ?? defaultFetchJson;
+  const fetchJson = (url: string): Promise<any> =>
+    withReadOnlyRetry(() => rawFetchJson(url), readRetryMaxAttempts, readRetryBaseDelayMs);
 
   const cache = new Map<string, { expiresAt: number; data: any }>();
 
@@ -1207,20 +1276,64 @@ export function createOreVeilUiServer(options: UiServerOptions = {}) {
     };
   }
 
+  function parsePositiveSafeInt(raw: unknown, fieldName: string): number {
+    if (
+      typeof raw === "boolean" ||
+      raw === null ||
+      raw === undefined ||
+      (typeof raw === "string" && raw.trim() === "")
+    ) {
+      throw new BadRequestError(`${fieldName} must be a positive integer`);
+    }
+    const n = Number(raw);
+    if (!Number.isSafeInteger(n) || n < 1) {
+      throw new BadRequestError(`${fieldName} must be a positive integer`);
+    }
+    return n;
+  }
+
+  function parseSandboxDecimalWei(raw: unknown, fieldName: string, maxValue: number): bigint {
+    if (typeof raw !== "number" && typeof raw !== "string") {
+      throw new BadRequestError(`${fieldName} must be a positive number <= ${maxValue.toLocaleString("en-US")}`);
+    }
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    if (typeof raw === "string" && trimmed.length === 0) {
+      throw new BadRequestError(`${fieldName} must be a positive number <= ${maxValue.toLocaleString("en-US")}`);
+    }
+    const num = typeof raw === "number" ? raw : Number(trimmed);
+    if (!Number.isFinite(num) || num <= 0 || num > maxValue) {
+      throw new BadRequestError(`${fieldName} must be a positive number <= ${maxValue.toLocaleString("en-US")}`);
+    }
+    const normalized =
+      typeof raw === "number"
+        ? raw.toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 18 })
+        : trimmed;
+    try {
+      const wei = ethers.parseEther(normalized);
+      if (wei <= 0n) {
+        throw new BadRequestError(`${fieldName} must resolve to >= 1 wei`);
+      }
+      return wei;
+    } catch (err: any) {
+      if (err instanceof BadRequestError) throw err;
+      throw new BadRequestError(`${fieldName} has invalid decimal format (max 18 decimal places)`);
+    }
+  }
+
   function handleSandboxSealPreview(body: any): any {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new BadRequestError("Request body must be a JSON object");
+    }
     const start = Date.now();
-    const side = body?.side === "SELL" ? "SELL" : "BUY";
-    const amountNum = Number(body?.amount);
-    const priceNum = Number(body?.limitPrice);
-    if (!Number.isFinite(amountNum) || amountNum <= 0 || amountNum > 1_000_000) {
-      throw new Error("amount must be a positive number <= 1,000,000");
+    const side = body.side === undefined ? "BUY" : body.side;
+    if (side !== "BUY" && side !== "SELL") {
+      throw new BadRequestError("side must be 'BUY' or 'SELL'");
     }
-    if (!Number.isFinite(priceNum) || priceNum <= 0 || priceNum > 10_000_000) {
-      throw new Error("limitPrice must be a positive number <= 10,000,000");
-    }
-    const epochId = Number.isInteger(Number(body?.epochId)) && Number(body?.epochId) >= 1 ? Number(body.epochId) : 42;
+    const amountWei = parseSandboxDecimalWei(body.amount, "amount", 1_000_000);
+    const limitPriceWei = parseSandboxDecimalWei(body.limitPrice, "limitPrice", 10_000_000);
+    const epochId = body.epochId === undefined ? 42 : parsePositiveSafeInt(body.epochId, "epochId");
     const orderNonce = BigInt(
-      Number.isInteger(Number(body?.orderNonce)) && Number(body?.orderNonce) >= 1 ? Number(body.orderNonce) : 1
+      body.orderNonce === undefined ? 1 : parsePositiveSafeInt(body.orderNonce, "orderNonce")
     );
 
     const account = generateL2AccountMLDSA44();
@@ -1248,8 +1361,8 @@ export function createOreVeilUiServer(options: UiServerOptions = {}) {
       baseToken: ethers.ZeroAddress,
       quoteToken,
       side,
-      amount: ethers.parseEther(amountNum.toString()),
-      limitPrice: ethers.parseEther(priceNum.toString()),
+      amount: amountWei,
+      limitPrice: limitPriceWei,
       orderNonce,
       expiryBlock: 12_500_000,
       epochId
@@ -1259,6 +1372,9 @@ export function createOreVeilUiServer(options: UiServerOptions = {}) {
     const packedBinary = encodeOrderBinary(signed);
     const envelope = sealOrder(signed, kemCtx, epochId, DIANA_CHAIN_ID, V2_SETTLER_ADDRESS);
     const unsealed = unsealOrder(envelope, kemKp.secretKey, {
+      expectedChainId: DIANA_CHAIN_ID,
+      expectedSettlerAddress: V2_SETTLER_ADDRESS,
+      expectedEpochId: epochId,
       traderMldsaPubKey: account.publicKey,
       requirePqOrderAuth: true
     });
@@ -1301,14 +1417,24 @@ export function createOreVeilUiServer(options: UiServerOptions = {}) {
   }
 
   function handleSandboxClearPreview(body: any): any {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new BadRequestError("Request body must be a JSON object");
+    }
     const baseToken = ethers.ZeroAddress;
     const quoteToken = "0x6666666666666666666666666666666666666666";
     registerTokenDecimals(baseToken, 18);
     registerTokenDecimals(quoteToken, 18);
 
-    const rawOrders: Array<{ side: "BUY" | "SELL"; amount: number; limitPrice: number; label?: string }> =
-      Array.isArray(body?.orders) && body.orders.length > 0
-        ? body.orders.slice(0, 24)
+    if (
+      body.orders !== undefined &&
+      (!Array.isArray(body.orders) || body.orders.length === 0 || body.orders.length > 24)
+    ) {
+      throw new BadRequestError("orders must be a non-empty array of at most 24 orders");
+    }
+
+    const rawOrders: Array<{ side: "BUY" | "SELL"; amount: number | string; limitPrice: number | string; label?: string }> =
+      body.orders !== undefined
+        ? body.orders
         : [
           { side: "BUY", amount: 12, limitPrice: 2.6, label: "Bid #1" },
           { side: "BUY", amount: 18, limitPrice: 2.5, label: "Bid #2" },
@@ -1321,18 +1447,24 @@ export function createOreVeilUiServer(options: UiServerOptions = {}) {
     const ledger = new AccountLedger();
     const feeVault = "0x7DE7d6CC73002f44A76334392555C9A4dDc0B561";
     const orders: OrderParams[] = [];
+    const normalizedCurveOrders: Array<{ side: "BUY" | "SELL"; amount: number; limitPrice: number }> = [];
 
     rawOrders.forEach((o, idx) => {
-      const side = o.side === "SELL" ? "SELL" : "BUY";
-      const amt = Number(o.amount);
-      const px = Number(o.limitPrice);
-      if (!Number.isFinite(amt) || amt <= 0 || !Number.isFinite(px) || px <= 0) {
-        throw new Error(`Invalid sandbox order at index ${idx}`);
+      if (!o || typeof o !== "object" || Array.isArray(o)) {
+        throw new BadRequestError(`orders[${idx}] must be an object`);
       }
+      if (o.side !== "BUY" && o.side !== "SELL") {
+        throw new BadRequestError(`orders[${idx}].side must be 'BUY' or 'SELL'`);
+      }
+      const amtWei = parseSandboxDecimalWei(o.amount, `orders[${idx}].amount`, 1_000_000);
+      const pxWei = parseSandboxDecimalWei(o.limitPrice, `orders[${idx}].limitPrice`, 10_000_000);
+      normalizedCurveOrders.push({
+        side: o.side,
+        amount: Number(ethers.formatEther(amtWei)),
+        limitPrice: Number(ethers.formatEther(pxWei))
+      });
       const trader = ethers.getAddress(`0x${(idx + 1).toString(16).padStart(40, "0")}`);
-      const amtWei = ethers.parseEther(amt.toString());
-      const pxWei = ethers.parseEther(px.toString());
-      if (side === "BUY") {
+      if (o.side === "BUY") {
         const quoteNeeded = (amtWei * pxWei) / 10n ** 18n;
         ledger.credit(trader, quoteToken, quoteNeeded + ethers.parseEther("10"));
       } else {
@@ -1342,7 +1474,7 @@ export function createOreVeilUiServer(options: UiServerOptions = {}) {
         trader,
         baseToken,
         quoteToken,
-        side,
+        side: o.side,
         amount: amtWei,
         limitPrice: pxWei,
         orderNonce: BigInt(idx + 1),
@@ -1370,14 +1502,14 @@ export function createOreVeilUiServer(options: UiServerOptions = {}) {
     );
 
     // Build cumulative demand/supply curve points at all unique limit prices
-    const prices = Array.from(new Set(rawOrders.map((o) => Number(o.limitPrice)))).sort((a, b) => a - b);
+    const prices = Array.from(new Set(normalizedCurveOrders.map((o) => o.limitPrice))).sort((a, b) => a - b);
     const curve = prices.map((p) => {
-      const cumulativeDemand = rawOrders
-        .filter((o) => o.side === "BUY" && Number(o.limitPrice) >= p)
-        .reduce((s, o) => s + Number(o.amount), 0);
-      const cumulativeSupply = rawOrders
-        .filter((o) => o.side === "SELL" && Number(o.limitPrice) <= p)
-        .reduce((s, o) => s + Number(o.amount), 0);
+      const cumulativeDemand = normalizedCurveOrders
+        .filter((o) => o.side === "BUY" && o.limitPrice >= p)
+        .reduce((s, o) => s + o.amount, 0);
+      const cumulativeSupply = normalizedCurveOrders
+        .filter((o) => o.side === "SELL" && o.limitPrice <= p)
+        .reduce((s, o) => s + o.amount, 0);
       return {
         price: p,
         cumulativeDemand: Number(cumulativeDemand.toFixed(4)),
@@ -1437,13 +1569,17 @@ export function createOreVeilUiServer(options: UiServerOptions = {}) {
       if (method === "GET" && pathname === "/api/overview") {
         const account = reqUrl.searchParams.get("account") || "";
         const key = account ? `overview:${account.toLowerCase()}` : "overview";
-        const data = await cached(key, bypass, () => queryOverview(account || undefined));
+        const data = await cached(key, bypass, () =>
+          withReadOnlyRetry(() => queryOverview(account || undefined), readRetryMaxAttempts, readRetryBaseDelayMs)
+        );
         sendJson(res, 200, data);
         return;
       }
 
       if (method === "GET" && pathname === "/api/batches") {
-        const data = await cached("batches", bypass, () => queryBatches());
+        const data = await cached("batches", bypass, () =>
+          withReadOnlyRetry(() => queryBatches(), readRetryMaxAttempts, readRetryBaseDelayMs)
+        );
         sendJson(res, 200, data);
         return;
       }
@@ -1478,7 +1614,11 @@ export function createOreVeilUiServer(options: UiServerOptions = {}) {
         const data = await cached(key, bypass, async () => {
           const offlineReport = verifySettlementReceiptOffline(stored);
           const onChainReport = checkOnChain
-            ? await verifySettlementReceiptOnChain(stored, provider, { expectedSettlerAddress })
+            ? await withReadOnlyRetry(
+                () => verifySettlementReceiptOnChain(stored, provider, { expectedSettlerAddress }),
+                readRetryMaxAttempts,
+                readRetryBaseDelayMs
+              )
             : null;
           return {
             source: checkOnChain ? "OFFLINE_AND_LIVE_DIANA" : "OFFLINE_ONLY",

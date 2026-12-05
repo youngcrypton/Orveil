@@ -122,6 +122,83 @@ describe("Stage 7.7 Part A: Complete Local Five-Batch Validation (Batches 1-5)",
       receiptValid: boolean;
     }> = [];
 
+    let totalDepositedNative = 0n;
+    let totalDepositedQuote = 0n;
+    let totalExecutedWdNative = 0n;
+    let totalExecutedWdQuote = 0n;
+    let pendingWdNative = 0n;
+    let pendingWdQuote = 0n;
+
+    const sumPipelineAsset = (assetAddr: string): bigint => {
+      const targetSuffix = `:${assetAddr.toLowerCase()}`;
+      let total = 0n;
+      for (const [k, bal] of pipeline.ledger.getBalancesSnapshot().entries()) {
+        if (k.endsWith(targetSuffix)) {
+          total += bal;
+        }
+      }
+      return total;
+    };
+
+    const assertMultiAssetAccountingInvariants = async (label: string): Promise<void> => {
+      const settlerNativeBal = await ethers.provider.getBalance(settlerAddress);
+      const settlerQuoteBal = await quoteErc20.balanceOf(settlerAddress);
+      const contractNativeLiab = await settler.totalUserLiabilitiesNative();
+      const contractQuoteLiab = await settler.totalUserLiabilitiesToken(quoteToken);
+      const contractBond = await settler.sequencerBond();
+      const expectedBond = await settler.REQUIRED_BOND();
+
+      // 1-2. L1 contract liabilities track cumulative deposits minus executed L1 withdrawals
+      expect(contractNativeLiab, `${label}: native liabilities != deposits - executed withdrawals`).to.equal(
+        totalDepositedNative - totalExecutedWdNative
+      );
+      expect(contractQuoteLiab, `${label}: ERC20 liabilities != deposits - executed withdrawals`).to.equal(
+        totalDepositedQuote - totalExecutedWdQuote
+      );
+
+      // 3-4. L1 physical balances reconcile exactly with sequencer bond + user liabilities
+      expect(contractBond, `${label}: sequencerBond != REQUIRED_BOND`).to.equal(expectedBond);
+      expect(settlerNativeBal, `${label}: native balance != liabilities + bond`).to.equal(
+        contractNativeLiab + contractBond
+      );
+      expect(settlerQuoteBal, `${label}: ERC20 balance != ERC20 liabilities`).to.equal(contractQuoteLiab);
+
+      // 5-6. Off-chain AccountLedger sums (with feeVault inside ledger, never double-counted) + pending withdrawals == L1 liabilities
+      const ledgerNativeTotal = sumPipelineAsset(baseToken);
+      const ledgerQuoteTotal = sumPipelineAsset(quoteToken);
+      const explicitNativeSum =
+        pipeline.ledger.getBalance(traderA.address, baseToken) +
+        pipeline.ledger.getBalance(traderB.address, baseToken) +
+        pipeline.ledger.getBalance(feeVault.address, baseToken);
+      const explicitQuoteSum =
+        pipeline.ledger.getBalance(traderA.address, quoteToken) +
+        pipeline.ledger.getBalance(traderB.address, quoteToken) +
+        pipeline.ledger.getBalance(feeVault.address, quoteToken);
+      expect(ledgerNativeTotal, `${label}: unexpected extra native accounts`).to.equal(explicitNativeSum);
+      expect(ledgerQuoteTotal, `${label}: unexpected extra ERC20 accounts`).to.equal(explicitQuoteSum);
+
+      expect(ledgerNativeTotal + pendingWdNative, `${label}: off-chain native + pending != L1 liabilities`).to.equal(
+        contractNativeLiab
+      );
+      expect(ledgerQuoteTotal + pendingWdQuote, `${label}: off-chain quote + pending != L1 liabilities`).to.equal(
+        contractQuoteLiab
+      );
+
+      // 7. Watchtower independent SQLite ledger matches off-chain AccountLedger per account & asset
+      for (const [kind, addr] of [
+        ["TRADER", traderA.address],
+        ["TRADER", traderB.address],
+        ["FEE_VAULT", feeVault.address]
+      ] as const) {
+        for (const asset of [baseToken, quoteToken]) {
+          expect(
+            wt.getIndependentBalance(kind, addr, asset),
+            `${label}: Watchtower mismatch for ${kind} ${addr} asset ${asset}`
+          ).to.equal(pipeline.ledger.getBalance(addr, asset));
+        }
+      }
+    };
+
     let prevCutoffBlock = deployBlock - 1;
     const settleAndVerify = async (params: {
       batchId: number;
@@ -253,7 +330,7 @@ describe("Stage 7.7 Part A: Complete Local Five-Batch Validation (Batches 1-5)",
       const receiptCheck = verifySettlementReceiptOffline(receiptObj);
       expect(receiptCheck.valid).to.be.true;
 
-      await wt.syncAndVerifyFromChain(undefined, rcpt!.blockNumber);
+      await wt.syncAndVerifyFromChain(wt.getNextForwardScanBlock(), rcpt!.blockNumber);
       const wtReport = await wt.getWatchtowerReport();
       expect(wtReport.integrityStatus).to.equal("HEALTHY_AND_VERIFIED");
       expect(wtReport.totalBatchesProcessed).to.equal(params.batchId);
@@ -284,9 +361,11 @@ describe("Stage 7.7 Part A: Complete Local Five-Batch Validation (Batches 1-5)",
       const b1Native = ethers.parseEther("2.0");
       const b1Quote = ethers.parseEther("10000");
       await (await settler.connect(traderB).depositNative({ value: b1Native })).wait();
+      totalDepositedNative += b1Native;
       await (await quoteErc20.connect(owner).transfer(traderA.address, b1Quote)).wait();
       await (await quoteErc20.connect(traderA).approve(settlerAddress, b1Quote)).wait();
       await (await settler.connect(traderA).depositERC20(quoteToken, b1Quote)).wait();
+      totalDepositedQuote += b1Quote;
 
       await settleAndVerify({
         batchId: 1,
@@ -297,6 +376,7 @@ describe("Stage 7.7 Part A: Complete Local Five-Batch Validation (Batches 1-5)",
         orders: [],
         withdrawals: []
       });
+      await assertMultiAssetAccountingInvariants("After Batch 1");
 
       // BATCH 2: Sealed FBA trade (1.0 QOR @ 2000 fUSD)
       await settleAndVerify({
@@ -330,10 +410,12 @@ describe("Stage 7.7 Part A: Complete Local Five-Batch Validation (Batches 1-5)",
         ],
         withdrawals: []
       });
+      await assertMultiAssetAccountingInvariants("After Batch 2");
 
       // BATCH 3: New native deposit (0.5 QOR) + sealed FBA trade (0.5 QOR @ 2100 fUSD)
       const b3Native = ethers.parseEther("0.5");
       await (await settler.connect(traderB).depositNative({ value: b3Native })).wait();
+      totalDepositedNative += b3Native;
       await settleAndVerify({
         batchId: 3,
         deposits: [{ trader: traderB.address, asset: baseToken, amount: b3Native }],
@@ -365,6 +447,7 @@ describe("Stage 7.7 Part A: Complete Local Five-Batch Validation (Batches 1-5)",
         ],
         withdrawals: []
       });
+      await assertMultiAssetAccountingInvariants("After Batch 3");
 
       // BATCH 4: Withdrawal claim (traderB withdraws 1_000_000_000 quote units) + on-chain executeWithdrawal + replay rejection
       const b4WithdrawAmt = 1_000_000_000n;
@@ -376,6 +459,8 @@ describe("Stage 7.7 Part A: Complete Local Five-Batch Validation (Batches 1-5)",
           { index: 0, recipient: traderB.address, asset: quoteToken, amount: b4WithdrawAmt }
         ]
       });
+      pendingWdQuote += b4WithdrawAmt;
+      await assertMultiAssetAccountingInvariants("After Batch 4 Settlement (Pending Withdrawal)");
 
       await time.increase(challengeWindowSec + 1);
       const wTree = new WithdrawalTree(
@@ -385,12 +470,16 @@ describe("Stage 7.7 Part A: Complete Local Five-Batch Validation (Batches 1-5)",
         4
       );
       const proof = wTree.getProof(0);
-      await (
+      const wdRcpt = await (
         await settler
           .connect(traderB)
           .executeWithdrawal(4, 0, traderB.address, quoteToken, b4WithdrawAmt, proof)
       ).wait();
+      pendingWdQuote -= b4WithdrawAmt;
+      totalExecutedWdQuote += b4WithdrawAmt;
       expect(await quoteErc20.balanceOf(traderB.address)).to.equal(b4WithdrawAmt);
+      await wt.syncAndVerifyFromChain(wt.getNextForwardScanBlock(), wdRcpt!.blockNumber);
+      await assertMultiAssetAccountingInvariants("After Batch 4 executeWithdrawal");
 
       // Duplicate withdrawal execution MUST revert
       await expect(
@@ -412,6 +501,7 @@ describe("Stage 7.7 Part A: Complete Local Five-Batch Validation (Batches 1-5)",
       // BATCH 5: Final native deposit (0.25 QOR) + custody conservation verification
       const b5Native = ethers.parseEther("0.25");
       await (await settler.connect(traderB).depositNative({ value: b5Native })).wait();
+      totalDepositedNative += b5Native;
       await settleAndVerify({
         batchId: 5,
         deposits: [{ trader: traderB.address, asset: baseToken, amount: b5Native }],
@@ -428,10 +518,8 @@ describe("Stage 7.7 Part A: Complete Local Five-Batch Validation (Batches 1-5)",
           reportRows[i - 1].newStateRoot.toLowerCase()
         );
       }
-      // Verify custody invariant
-      const contractNativeBal = await ethers.provider.getBalance(settlerAddress);
-      const totalNativeLiab = await settler.totalUserLiabilitiesNative();
-      expect(contractNativeBal >= totalNativeLiab).to.be.true;
+      // Verify complete multi-asset custody, liability, bond, feeVault, pending/executed withdrawal, and Watchtower invariants
+      await assertMultiAssetAccountingInvariants("After Batch 5");
 
       console.log("\n=== CONSOLIDATED LOCAL 5-BATCH VALIDATION REPORT (Batches 1-5) ===");
       console.table(

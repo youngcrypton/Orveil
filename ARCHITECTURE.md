@@ -115,19 +115,19 @@ sequenceDiagram
 
 ## 3. Component Deep Dive
 
-### 3.1 Confidential Ingestion Layer
-To eliminate mempool front-running:
+### 3.1 Confidential Ingestion & Inbox Layer
+To protect order contents from external mempool front-running prior to clearing:
 1. **Key Encapsulation**: Uses NIST FIPS 203 (ML-KEM-1024). Trader generates an ephemeral 32-byte shared key $K$ and a 1,568-byte ciphertext $C$:
    $$(C, K) \leftarrow \text{ML-KEM-1024.Encaps}(pk_{\text{seq}})$$
-2. **Authenticated Encryption**: The order payload is encrypted using AES-256-GCM with key $K$:
-   $$\text{Envelope} = \langle C, \text{AES-GCM}_K(\text{OrderPayload}) \rangle$$
-3. **Mempool Opacity**: Observers in the network can see only random ciphertext. Price, side, and size remain hidden until epoch resolution.
+2. **Authenticated Encryption**: The order payload is encrypted using AES-256-GCM with domain-bound Additional Authenticated Data (`protocolVersion || chainId || epochId || settlerAddress || kemKeyFingerprint`) and key $K$:
+   $$\text{Envelope} = \langle C, \text{AES-GCM}_K(\text{OrderPayload}, \text{AAD}) \rangle$$
+3. **Domain Binding vs. Persistent Replay Prevention**: `unsealOrder` statelessly validates AAD integrity and verifies caller-provided `expectedChainId` and `expectedSettlerAddress` prior to symmetric decryption, while persistent duplicate-nonce replay prevention across batches and restarts is enforced by `CanonicalOrderInbox` (`UNIQUE(chain_id, settler_address, trader, order_nonce)` in SQLite).
 
 ### 3.2 Frequent Batch Auction (FBA) Matching Engine
-Instead of continuous time matching (which rewards predatory latency arbitrage), OreVeil collects orders over a discrete 5-second window:
+Instead of continuous time matching (which rewards latency arbitrage on visible order flow), OreVeil collects sealed orders over discrete epochs:
 1. **Curve Construction**: Buy orders form a downward-sloping demand curve; sell orders form an upward-sloping supply curve.
 2. **Uniform Clearing Price**: The intersection price $P^*$ is computed where aggregate executed volume is maximized.
-3. **Execution Invariant**: Every matched buyer and seller receives execution at the exact same price $P^*$. Toxic sandwich attacks and slippage extraction become mathematically impossible.
+3. **Execution & Settlement Boundary**: Every matched buyer and seller in a batch receives execution at the uniform price $P^*$ under deterministic tie-breaking, preventing intra-batch price slippage for compliant FBA batches. Uniform-price clearing optimality over encrypted orders is enforced off-chain by `matchingEngine.ts` (cross-checked by the Watchtower over revealed DA fills via deterministic arithmetic rules, rather than ZK-proven on-chain).
 
 ### 3.3 On-Chain Settlement Contract (`OreVeilSettler.sol`)
 Deployed on QoreChain Diana Testnet (`chainId: 9800`):
@@ -185,9 +185,10 @@ Deployed on QoreChain Diana Testnet (`chainId: 9800`):
 
 | Primitive | Standard | Public Key Size | Signature / Ciphertext Size | Verification Target |
 | :--- | :--- | :---: | :---: | :--- |
-| **ML-DSA-87** | NIST FIPS 204 | 2,592 bytes | 4,627 bytes | Native Precompile `0x...0a01` on Diana L1 |
+| **ML-DSA-87** | NIST FIPS 204 | 2,592 bytes | 4,627 bytes | Native Precompile `0x...0a01` on Diana L1 (batch anchoring) |
+| **ML-DSA-44** | NIST FIPS 204 | 1,312 bytes | 2,420 bytes | Client/Inbox `qledger-v1` verifier (opt-in trader auth) |
 | **ML-KEM-1024** | NIST FIPS 203 | 1,568 bytes | 1,568 bytes | Sequencer Decapsulation Engine |
-| **AES-256-GCM** | NIST SP 800-38D | N/A (32-byte key) | Variable + 16-byte tag | Client Sealing / Sequencer Unsealing |
+| **AES-256-GCM** | NIST SP 800-38D | N/A (256-bit key) | Variable + 128-bit tag (96-bit IV) | Client Sealing / Sequencer Unsealing |
 | **Sign-Bytes** | QoreChain v2 | N/A | 32-byte SHA-256 digest | Protocol feature `pqc-sign-bytes-v2` |
 
 ---

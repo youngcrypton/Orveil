@@ -2,7 +2,7 @@
 
 This document provides a formal security analysis, mathematical proof suite, and attack-vector mitigation matrix for the **OreVeil Post-Quantum Frequent Batch Auction (FBA) Rollup** under the approved V2 Architecture Decision Record (**On-Chain Optimistic Fraud Protection + Custom EVM Calldata DA + Single 10 QOR Sequencer Bond**).
 
-> **Implementation Status Note:** Legacy V1 (`0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44`) remains archived in `deployments/diana.json`. **OreVeil V2 (`0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0`) is live on QoreChain Diana Testnet (`deployments/diana-v2.json`), configured (`challengeWindow = 600s`, `livenessTimeout = 3600s`, `trustedFeeVault = 0x7DE7d6CC73002f44A76334392555C9A4dDc0B561`), sequencer-registered (`10.0 QOR` bond, `0x...0a02` ML-DSA-87 parity), and end-to-end verified across live Deposit (`#10862493`), ML-DSA-87 Batch `#1` `settleBatch` (`#10862739`), `600s` challenge-window maturity, 7-field Merkle Withdrawal (`#10863245`), and a dated historical CometBFT + MPT + SQLite Watchtower run (`#10862490..#10863250`, pre-v2 `Header.Hash()` upgrade). Note: the checked-in on-disk artifact `deployments/watchtower-v2.db` is currently `INITIALIZING` (`synced_block: 10845301`, `0` verified batches, `0` ingested deposits, `0` verified blocks, pre-v2 schema requiring re-verification).** Live automated Watchtower fraud-challenge broadcasting (`OREVEIL_AUTO_CHALLENGE=false` default) and multi-asset live ERC-20 trade fills remain deferred post-hackathon.
+> **Implementation Status Note:** Legacy V1 (`0xc6dCB4577c1B36B78721F9Ac656Df684F89a6e44`) remains archived in `deployments/diana.json`. **OreVeil V2 (`0x20451C81515E35ab3389D9344C06B2b9F36E8Ee0`) is live on QoreChain Diana Testnet (`deployments/diana-v2.json`), configured (`challengeWindow = 600s`, `livenessTimeout = 3600s`, `trustedFeeVault = 0x7DE7d6CC73002f44A76334392555C9A4dDc0B561`), sequencer-registered (`10.0 QOR` bond, `0x...0a02` ML-DSA-87 parity), and end-to-end verified across live Deposit (`#10862493`), ML-DSA-87 Batch `#1` `settleBatch` (`#10862739`), `600s` challenge-window maturity, and 7-field Merkle Withdrawal (`#10863245`).** Note: `watchtower-v2.db` is a gitignored operator SQLite database excluded from fresh clones; read-only Watchtower checks support isolated SQLite targets via `--db <path>`. Live automated Watchtower fraud-challenge broadcasting (`OREVEIL_AUTO_CHALLENGE=false` default) and live Diana ERC-20 multi-batch trade fills (`Batches 2–6`) remain deferred pending explicit operator authorization.
 
 ---
 
@@ -38,7 +38,8 @@ OreVeil separates order dissemination, execution, state commitment, and asset cu
 
 | Parameter | Standard | Dimensional Bound | NIST Security Level | Classical Security | Quantum Security |
 | :--- | :--- | :--- | :---: | :---: | :---: |
-| **Digital Signatures** | NIST FIPS 204 (ML-DSA-87) | Public Key: 2,592 B<br>Signature: 4,627 B | **Category 5** | $\ge 256$ bits | $\ge 256$ bits |
+| **Batch Digital Signatures** | NIST FIPS 204 (ML-DSA-87) | Public Key: 2,592 B<br>Signature: 4,627 B | **Category 5** | $\ge 256$ bits | $\ge 256$ bits |
+| **Opt-In Trader Auth** | NIST FIPS 204 (ML-DSA-44 `qledger-v1`) | Public Key: 1,312 B<br>Signature: 2,420 B | **Category 2** | $\ge 128$ bits | $\ge 128$ bits |
 | **Key Encapsulation** | NIST FIPS 203 (ML-KEM-1024) | Public Key: 1,568 B<br>Ciphertext: 1,568 B | **Category 5** | $\ge 256$ bits | $\ge 256$ bits |
 | **Symmetric Payload** | NIST SP 800-38D (AES-256-GCM) | Key: 32 B, IV: 12 B, Tag: 16 B | — | 256 bits | 128 bits (Grover) |
 | **XOF Digest** | NIST FIPS 202 (SHAKE-256) | Variable digest length | — | 256 bits | 128 bits |
@@ -113,17 +114,18 @@ if (!isValid) revert InvalidMLDSASignature();
 
 - **Invariant**: If `returnData.length != 32`, the transaction reverts with `PrecompileCallFailed()`.
 - **Test Verification**: Covered in `test/unit/OreVeilSettler.test.ts` ("Test empty precompile return").
+- **Diagnostic Note (`0x...0a02` `registerSequencer` / `scheduleKeyRotation`)**: On `PQC_STATUS_PRECOMPILE`, `OreVeilSettler.sol` checks `if (!success) revert PrecompileCallFailed()` and then executes `abi.decode(returnData, (bool, uint8, bytes, bool))`. On empty return data, `abi.decode` reverts safely (zero bypass risk), though with a generic ABI revert rather than `PrecompileCallFailed()`. Adding an explicit `returnData.length == 0` guard is tracked for a future V3 contract revision rather than redeploying the immutable Diana V2 contract.
 
 ---
 
-## 4. Toxic MEV Elimination: ML-KEM Encrypted Envelopes & FBA Clearing
+## 4. Public Mempool MEV Mitigation: ML-KEM Encrypted Envelopes & FBA Ordering
 
 ### 4.1 Threat: Front-Running, Back-Running, and Sandwich Attacks
 In continuous limit order books (CLOB) and AMMs, block builders and MEV searchers inspect mempool transactions, extract price-impact signals, and submit sandwich bundles:
 $$\text{Tx}_{\text{front-run}} \longrightarrow \text{Tx}_{\text{victim}} \longrightarrow \text{Tx}_{\text{back-run}}$$
 This extracts deterministic slippage from retail traders and introduces latency races (Priority Gas Auctions).
 
-### 4.2 OreVeil Dual-Layer Elimination Architecture
+### 4.2 OreVeil Dual-Layer MEV Mitigation Architecture
 
 #### Layer 1: Client-Side Lattice Encryption (In-Flight Sealing)
 Traders construct orders locally using `client/orderClient.ts`:
@@ -133,16 +135,16 @@ Traders construct orders locally using `client/orderClient.ts`:
    $$C = \text{AES-GCM-Enc}_{K}(M, \text{nonce}, \text{AAD})$$
    $$\text{AAD} = \text{protocolVersion} \parallel \text{chainId} \parallel \text{epochId} \parallel \text{settlerAddress} \parallel \text{kemKeyFingerprint}$$
 3. The envelope $(c, C, \text{nonce}, \text{tag})$ is broadcast to the sequencer.
-4. **Security Property**: Zero mempool visibility. Searchers cannot observe order side (Buy/Sell), size, limit price, or asset pair before the epoch clears. Replaying envelopes across epochs or chains fails due to domain-separated AAD verification.
+4. **Security Property**: Zero public mempool visibility before matching. External searchers cannot observe order side (Buy/Sell), size, limit price, or asset pair while encrypted. Persistent inbox replay prevention is enforced by `CanonicalOrderInbox` (`UNIQUE(chain_id, settler_address, trader, order_nonce)`), while `unsealOrder` statelessly enforces `protocolVersion`, `expectedChainId`, `expectedSettlerAddress`, and `expectedEpochId` domain-binding checks prior to decryption and verifies inner/outer epoch parity after decryption.
 
 #### Layer 2: Frequent Batch Auction (Discrete-Time Uniform Price Clearing)
-1. Orders accumulate over discrete 5-second auction epochs $[t_0, t_0 + \Delta t]$.
-2. The sequencer decapsulates envelopes simultaneously at epoch close:
+1. Orders accumulate over discrete auction epochs $[t_0, t_0 + \Delta t]$.
+2. The sequencer decapsulates envelopes at epoch close:
    $$K \leftarrow \text{ML-KEM-1024.Decaps}(c, \mathbf{sk}_{KEM})$$
 3. Aggregate demand curve $D(p)$ and supply curve $S(p)$ are constructed.
 4. A single **Uniform Clearing Price** $p^*$ is derived:
    $$p^* = \arg\max_p \min(D(p), S(p))$$
-5. **Security Property**: Every filled order within the epoch executes at the identical price $p^*$. Front-running within a batch is mathematically impossible because transaction ordering within the batch has zero effect on execution price.
+5. **Security Property & Boundary**: Every filled order within the epoch executes at the identical price $p^*$, eliminating intra-batch price discrimination among matched fills for a compliant sequencer. However, OreVeil does not eliminate all possible sequencer-level MEV (for instance, private order omission or clearing optimality over sealed bids remains a single-sequencer trust assumption as documented in Section 9.3).
 
 ---
 
@@ -255,7 +257,7 @@ The sequencer could attempt to anchor an invalid state transition, malformed DA 
 | **3** | **External Mempool MEV / Front-Running** | **HIGH** | In-flight confidentiality via NIST FIPS 203 (ML-KEM-1024 + AES-256-GCM AAD) + discrete FBA epochs clearing at single Uniform Price ($p^*$). | [`client/orderClient.ts`](client/orderClient.ts)<br>[`sequencer/matchingEngine.ts`](sequencer/matchingEngine.ts) | `test/unit/OrderSealing.test.ts`<br>`test/unit/MatchingEngine.test.ts`<br>`test/unit/FuzzChaosEngine.test.ts` | Sequencer ML-KEM-1024 registered on Cosmos (`#10372805`): [`767C5941...`](https://explore.qore.network/tx/767C59413D80DA843CC11C2D81164267E0993625B93E70EAFF7D8BA21A4961B5) |
 | **4** | **Sequencer Censorship / Halt** | **HIGH** | Non-custodial, permissionless Layer 1 Merkle exits via `executeWithdrawal(...)` after `600s` `challengeWindow` + `haltOfflineSequencer()` after `3600s`. | [`contracts/OreVeilSettler.sol`](contracts/OreVeilSettler.sol) | `test/integration/V2EndToEnd.test.ts`<br>`test/unit/Stage6CustodySafety.test.ts` | V2 Withdrawal (`#10863245`): [`0x142b21df...`](https://explore.qore.network/tx/0x142b21df215894bbd0e6cb53fa3543e1c537407bef8e9b933b7695464b5b1bdc) |
 | **5** | **Double-Spend / Cross-Chain Replay** | **HIGH** | 7-field V2 ABI-encoded leaf (`chainId`, `settler`, `batchId`, `index`, `recipient`, `asset`, `amount`) + atomic Checks-Effects-Interactions locking. | [`contracts/OreVeilSettler.sol`](contracts/OreVeilSettler.sol)<br>[`scripts/lib/withdrawalTreePipeline.ts`](scripts/lib/withdrawalTreePipeline.ts) | `test/unit/WithdrawalTreePipeline.test.ts`<br>`test/integration/V2EndToEnd.test.ts` | Replay rejected on Diana V2 (`WithdrawalAlreadyProcessed()`) |
-| **6** | **Silent State Divergence / Fraud** | **MEDIUM** | Autonomous Watchtower verifies canonical CometBFT `Header.Hash()` + quorum finality, `parentHash` continuity, receipt MPT proofs, and SQLite custody replay; challenges via `challengeBatch` / `challengeStateTransition`. | [`watchtower/watcher.ts`](watchtower/watcher.ts)<br>[`watchtower/autoChallenger.ts`](watchtower/autoChallenger.ts) | `test/unit/Watchtower.test.ts`<br>`test/unit/WatchtowerHardening.test.ts`<br>`test/unit/WatchtowerAutoChallenge.test.ts` | Historical Diana V2 run (`#10862490..#10863250`): reported `HEALTHY_AND_VERIFIED` pre-v2; on-disk `watchtower-v2.db` is currently `INITIALIZING` (`synced_block: 10845301`, `0` batches/deposits) |
+| **6** | **Silent State Divergence / Fraud** | **MEDIUM** | Autonomous Watchtower verifies canonical CometBFT `Header.Hash()` + quorum finality, `parentHash` continuity, receipt MPT proofs, and SQLite custody replay; challenges via `challengeBatch` / `challengeStateTransition`. | [`watchtower/watcher.ts`](watchtower/watcher.ts)<br>[`watchtower/autoChallenger.ts`](watchtower/autoChallenger.ts) | `test/unit/Watchtower.test.ts`<br>`test/unit/WatchtowerHardening.test.ts`<br>`test/unit/WatchtowerAutoChallenge.test.ts` | Live Diana Batch `#1` audited in operator DB (`VERIFIED_PROTOCOL_ACTIVITY_CATCHING_UP`, `0` fraud alerts); clean-clone `--db` isolation supported |
 | **7** | **Gas Floor & Scoped Window Drift** | **LOW** | Enforces $\ge 100.0\text{ gwei}$ minimum consensus floor, `nativeOnly === false`, V2 `allowedTargets`, and Diana v3.2.9 `pqc_evm_window_used` monitoring. | [`scripts/lib/safetyGuards.ts`](scripts/lib/safetyGuards.ts)<br>[`watchtower/watcher.ts`](watchtower/watcher.ts) | `test/unit/SafetyGuards.test.ts`<br>`test/unit/ScopedEvmWindow.test.ts` | Scoped window `#10848748`: [`790583A8...`](https://explore.qore.network/tx/790583A8FC691F450295D21DCE27A6965A87CF5DB5539556A602C6635106AA17) |
 
 ---
@@ -271,9 +273,10 @@ Direct read-only probes of live QoreChain Diana Testnet (`#10438858`, `#10716445
 2. **EVM Receipt & MPT Inclusion Boundaries (VERIFIED ON DIANA)**:
    - `eth_getBlockByNumber` exposes `stateRoot`, `transactionsRoot`, and `receiptsRoot`, and `eth_getBlockReceipts` returns JSON receipts.
    - `eth_getRawTransactionByHash` and `debug_getRawReceipts` return `-32601` (unsupported), and `eth_getProof` returns non-MPT 2-element proofs with `storageHash = 0x00...00`.
-3. **Resulting Watchtower Trust Model**:
-   - **Cryptographically verified**: Consensus finality, validator-set transitions (from a pinned out-of-band `wt_trusted_checkpoint` using trusting period, clock drift, adjacent `next_validators_hash`, overlap skipping, and bisection), block hashes, `parentHash` chains, EVM `stateRoot`, `transactionsRoot` / `receiptsRoot` MPT tries over fetched block txs/receipts, and `BatchSettled.dataHash == keccak256(daPayload)`.
-   - **RPC-trusted / multi-RPC mitigated**: Raw receipt/log completeness from `eth_getBlockByNumber` / `eth_getBlockReceipts` / `eth_getLogs` (Watchtower fails closed if `transactionsRoot` or `receiptsRoot` mismatches, and `DepositIngestor` supports secondary EVM RPC corroboration `requireSecondaryEvm`).
+3. **Resulting Watchtower Verification Boundaries (A / B / C)**:
+   - **Boundary A — Consensus & Header Finality (`CometBFT`)**: Cryptographically verifies validator-set transitions from an out-of-band `wt_trusted_checkpoint` (validating trusting period, clock drift, adjacent `next_validators_hash`, overlap skipping, and bisection), canonical 14-field `Header.Hash()`, and >= 2/3 precommit quorum binding `block_id.hash == evm.hash`, `last_block_id.hash == evm.parentHash`, and `header.app_hash == evm.stateRoot`.
+   - **Boundary B — EVM Execution & Receipt/Tx Trie Authenticity (`MPT`)**: Reconstructs local EVM `transactionsRoot` and `receiptsRoot` MPT tries over fetched block txs/receipts (including EIP-7702 Type `0x04`) and verifies `BatchSettled.dataHash == keccak256(daPayload)`; raw log completeness from RPC still assumes non-colluding EVM RPC nodes, mitigated by secondary EVM RPC corroboration (`requireSecondaryEvm`).
+   - **Boundary C — Off-Chain State Replay & Multi-Asset Custody (`SQLite`)**: Deterministically replays canonical V2 DA payloads, strict `(prevCutoff, cutoff]` verified deposit cutoffs (rejecting tip race/reorg drift via `resolveVerifiedDepositCutoffSnapshot`), `feeVault` accounting inside the ledger without double-counting, pending vs executed withdrawals, and `10.0 QOR` bond solvency. (`--db <path>` CLI override isolates test/evaluation DBs cleanly from `deployments/watchtower-v2.db`.)
 
 ---
 

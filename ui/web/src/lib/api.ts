@@ -360,6 +360,11 @@ export interface WatchtowerAuditSummary {
   requiresReverification: boolean;
   stale: boolean;
   syncedBlock: number | null;
+  verifiedHeight?: number | null;
+  observedNetworkTip?: number | null;
+  remainingLagBlocks?: number | null;
+  syncComplete?: boolean;
+  verificationScope?: string;
   lastVerifiedBatchId: number;
   lastVerifiedCutoff: number;
   lastVerifiedRoot?: string | null;
@@ -439,26 +444,86 @@ export interface WatchtowerResponse {
 
 export interface SealPreviewRequest {
   side?: "BUY" | "SELL";
-  baseToken?: string;
-  quoteToken?: string;
-  amountIn?: string;
-  limitPrice?: string;
-  nonce?: number;
+  amount: number | string;
+  limitPrice: number | string;
+  orderNonce?: number;
   epochId?: number;
 }
 
+export interface SealPreviewDimensions {
+  packedOrderBytes: number;
+  mlDsa44PublicKeyBytes: number;
+  mlDsa44SignatureBytes: number;
+  mlKem1024CiphertextBytes: number;
+  aesGcmIvBytes: number;
+  aesGcmAuthTagBytes: number;
+  encryptedPayloadBytes: number;
+}
+
+export interface SealPreviewEnvelope {
+  protocolVersion: number;
+  chainId: number;
+  settlerAddress: string;
+  epochId: number;
+  kemKeyFingerprint: string;
+  kemCiphertextPreview: string;
+  iv: string;
+  authTag: string;
+  encryptedPayloadPreview: string;
+  mlDsa44SignaturePreview: string;
+}
+
 export interface SealPreviewResponse {
-  simulation: true;
-  [key: string]: unknown;
+  mode: "LOCAL_SANDBOX_NO_BROADCAST";
+  disclaimer: string;
+  elapsedMs: number;
+  derivedL2Trader: string;
+  derivedAddressMatchesPubKey: boolean;
+  roundTripVerified: boolean;
+  dimensions: SealPreviewDimensions;
+  envelopePreview: SealPreviewEnvelope;
+}
+
+export interface ClearPreviewOrderInput {
+  side: "BUY" | "SELL";
+  amount: number | string;
+  limitPrice: number | string;
+  label?: string;
 }
 
 export interface ClearPreviewRequest {
-  orders?: Array<Record<string, unknown>>;
+  orders?: ClearPreviewOrderInput[];
+}
+
+export interface ClearPreviewCurvePoint {
+  price: number;
+  cumulativeDemand: number;
+  cumulativeSupply: number;
+  executableVolume: number;
+}
+
+export interface ClearPreviewFill {
+  orderNonce: string;
+  trader: string;
+  side: "BUY" | "SELL";
+  baseFilled: string;
+  quoteFilled: string;
+  clearingPrice: string;
+  feeAmount: string;
 }
 
 export interface ClearPreviewResponse {
-  simulation: true;
-  [key: string]: unknown;
+  mode: "LOCAL_FBA_SIMULATOR_DEMO_DATA";
+  disclaimer: string;
+  clearingPriceFormatted: string;
+  totalVolumeFormatted: string;
+  fillsCount: number;
+  unfilledCount: number;
+  newStateRoot: string;
+  dataHash: string;
+  daPayloadBytes: number;
+  curve: ClearPreviewCurvePoint[];
+  fills: ClearPreviewFill[];
 }
 
 export class ApiError extends Error {
